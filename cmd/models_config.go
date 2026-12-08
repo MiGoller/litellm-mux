@@ -11,6 +11,8 @@ import (
 var (
 	flagMaxTokens      int
 	flagMaxInputTokens int
+	flagTpm            int
+	flagRpm            int
 )
 
 var configCmd = &cobra.Command{
@@ -54,6 +56,12 @@ var configCmd = &cobra.Command{
 			if flagMaxInputTokens > 0 {
 				miCopy["max_input_tokens"] = flagMaxInputTokens
 			}
+			if flagTpm > 0 {
+				lpCopy["tpm"] = flagTpm
+			}
+			if flagRpm > 0 {
+				lpCopy["rpm"] = flagRpm
+			}
 
 			payload := map[string]interface{}{
 				"model_info":     miCopy,
@@ -72,5 +80,7 @@ var configCmd = &cobra.Command{
 func init() {
 	configCmd.Flags().IntVar(&flagMaxTokens, "max-tokens", 0, "Set max_tokens for the selected models")
 	configCmd.Flags().IntVar(&flagMaxInputTokens, "max-input-tokens", 0, "Set max_input_tokens for the selected models")
+	configCmd.Flags().IntVar(&flagTpm, "tpm", 0, "Set tpm (tokens per minute) for the selected models")
+	configCmd.Flags().IntVar(&flagRpm, "rpm", 0, "Set rpm (requests per minute) for the selected models")
 	modelsCmd.AddCommand(configCmd)
 }

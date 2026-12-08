@@ -230,11 +230,15 @@ var lsCmd = &cobra.Command{
 			}
 			if showRateLimits {
 				tpm := "-"
-				if mt, ok := modelInfo["tpm"]; ok && mt != nil {
+				if mt, ok := litellmParams["tpm"]; ok && mt != nil {
+					tpm = fmt.Sprintf("%v", mt)
+				} else if mt, ok := modelInfo["tpm"]; ok && mt != nil {
 					tpm = fmt.Sprintf("%v", mt)
 				}
 				rpm := "-"
-				if mt, ok := modelInfo["rpm"]; ok && mt != nil {
+				if mt, ok := litellmParams["rpm"]; ok && mt != nil {
+					rpm = fmt.Sprintf("%v", mt)
+				} else if mt, ok := modelInfo["rpm"]; ok && mt != nil {
 					rpm = fmt.Sprintf("%v", mt)
 				}
 				row = append(row, tpm, rpm)

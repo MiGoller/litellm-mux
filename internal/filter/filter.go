@@ -62,13 +62,17 @@ func EvaluateRow(row []string, filters []FilterMatch) bool {
 		matched := false
 		if f.ColIndex >= 0 && f.ColIndex < len(row) {
 			matched = f.Regex.MatchString(row[f.ColIndex])
-		} else {
+		} else if f.ColIndex == -1 {
 			for _, val := range row {
 				if f.Regex.MatchString(val) {
 					matched = true
 					break
 				}
 			}
+		} else {
+			// ColIndex >= 0 but out of row bounds: column found in headers
+			// but row is too short → no match (rather than matching all values)
+			matched = false
 		}
 		if f.Negate {
 			matched = !matched
