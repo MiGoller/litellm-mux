@@ -6,7 +6,7 @@ A Go-based CLI and proxy tool for managing models on [LiteLLM](https://docs.lite
 
 ## Features
 
-- **List models** (`models ls`) with selectable columns: provider, provider model string, LiteLLM model ID, tags, guardrails, status, max tokens, input/output costs, cache read/write costs, mode, API base, and credential
+- **List models** (`models ls`) with selectable columns: provider, provider model string, LiteLLM model ID, tags, guardrails, status, max tokens, **max input**, **max output**, **TPM**, **RPM**, input/output costs, cache read/write costs, mode, API base, and credential
 - **Check models** (`models check`) to verify models are configured and reachable, optionally sending a minimal completion request (`--online`) and auto-tagging/disabling unreachable models (`--tag-on-failure`)
 - **Filtering** with reusable regex filters, optionally scoped to any column (e.g. `provider:deepinfra`, `status:active`), including negation (`provider:!gemini`)
 - **Delete models** (`models rm`) by exact name/ID or by filter, with dry-run and confirmation prompt
@@ -69,7 +69,7 @@ litellm-mux models ls -u
 litellm-mux models ls "gemini" "provider:deepinfra" "status:active"
 ```
 
-Available flags for `models ls`: `-l/--minimal`, `--id`, `--model-string`, `--tags`, `--guardrails`, `--status`, `--tokens`, `--costs`, `--mode`, `--api-base`, `--credential`, `-a/--all`, `-1/--oneline`, `-u/--unique`.
+Available flags for `models ls`: `-l/--minimal`, `--id`, `--model-string`, `--tags`, `--guardrails`, `--status`, `--tokens`, `--rate-limits`, `--costs`, `--mode`, `--api-base`, `--credential`, `-a/--all`, `-1/--oneline`, `-u/--unique`.
 
 ### Delete models
 
@@ -112,6 +112,16 @@ litellm-mux models -f "provider:gemini" guardrails add --guardrail "my-guardrail
 ```bash
 # Set input, output, cache read and cache write costs per 1M tokens
 litellm-mux models -f "provider:gemini" costs set --input 0.15 --output 0.60 --cache-read 0.03 --cache-write 0.07
+```
+
+### Configure model parameters
+
+```bash
+# Set max_tokens (and max_output_tokens) and max_input_tokens for selected models
+litellm-mux models -f "provider:gemini" config --max-tokens 4096
+
+# Set only max_input_tokens
+litellm-mux models -f "provider:gemini" config --max-input-tokens 128000
 ```
 
 ### Check models
