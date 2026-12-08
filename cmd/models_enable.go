@@ -220,7 +220,7 @@ func enableDisableCmdRun(cmd *cobra.Command, args []string) {
 		}
 
 		// Also update tags/etc via /model/update if payload has other changes
-		if p.Payload != nil && len(p.Payload) > 0 {
+		if len(p.Payload) > 0 {
 			var result map[string]interface{}
 			err := apiClient.Request("POST", "/model/update", p.Payload, &result)
 			if err != nil {

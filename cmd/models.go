@@ -19,6 +19,7 @@ var flagModelsFilters []string
 var fullHeaders = []string{
 	"MODEL NAME", "ID", "PROVIDER", "PROVIDER MODEL", "TAGS", "GUARDRAILS", "STATUS",
 	"MAX TOKENS", "INPUT / 1M ($)", "OUTPUT / 1M ($)", "CACHE READ / 1M ($)", "CACHE WRITE / 1M ($)", "MODE", "API BASE", "CREDENTIAL",
+	"MAX INPUT", "MAX OUTPUT", "TPM", "RPM",
 }
 
 // modelToFullRow converts a model into the full row representation used for filtering.
@@ -61,6 +62,30 @@ func modelToFullRow(m models.ModelData) []string {
 		maxTokens = fmt.Sprintf("%v", mt)
 	} else if mt, ok := litellmParams["max_tokens"]; ok && mt != nil {
 		maxTokens = fmt.Sprintf("%v", mt)
+	}
+
+	maxInputTokens := "-"
+	if mt, ok := modelInfo["max_input_tokens"]; ok && mt != nil {
+		maxInputTokens = fmt.Sprintf("%v", mt)
+	}
+
+	maxOutputTokens := "-"
+	if mt, ok := modelInfo["max_output_tokens"]; ok && mt != nil {
+		maxOutputTokens = fmt.Sprintf("%v", mt)
+	} else if mt, ok := modelInfo["max_tokens"]; ok && mt != nil {
+		maxOutputTokens = fmt.Sprintf("%v", mt)
+	} else if mt, ok := litellmParams["max_tokens"]; ok && mt != nil {
+		maxOutputTokens = fmt.Sprintf("%v", mt)
+	}
+
+	tpm := "-"
+	if mt, ok := modelInfo["tpm"]; ok && mt != nil {
+		tpm = fmt.Sprintf("%v", mt)
+	}
+
+	rpm := "-"
+	if mt, ok := modelInfo["rpm"]; ok && mt != nil {
+		rpm = fmt.Sprintf("%v", mt)
 	}
 
 	inputStr := "-"
@@ -153,6 +178,7 @@ func modelToFullRow(m models.ModelData) []string {
 	return []string{
 		modelName, modelID, provider, providerModel, formatTags(litellmParams["tags"]), formatTags(litellmParams["guardrails"]), statusStr,
 		maxTokens, inputStr, outputStr, cacheReadStr, cacheWriteStr, mode, apiBase, cred,
+		maxInputTokens, maxOutputTokens, tpm, rpm,
 	}
 }
 
