@@ -486,5 +486,5 @@ func init() {
 	checkCmd.Flags().StringVar(&flagTagNameNotFound, "tag-name-not-found", "not found", "Tag name to apply to models that no longer exist (only used with --tag-on-failure)")
 	checkCmd.Flags().StringVar(&flagBlockOn, "block-on", "not_found", "Comma-separated list of error reasons that should trigger blocking (e.g. not_found,timeout,unauthorized,server_error).")
 	checkCmd.Flags().BoolVar(&flagNoBlock, "no-block", false, "Never block models, only tag them (overrides --block-on)")
-	modelsCmd.AddCommand(checkCmd)
+// modelsCmd.AddCommand(checkCmd) // Removed duplicate registration
 }
