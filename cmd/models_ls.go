@@ -25,6 +25,7 @@ var (
 	flagAll        bool
 	flagOneline    bool
 	flagUnique     bool
+	flagRateLimits bool
 )
 
 var lsCmd = &cobra.Command{
@@ -42,6 +43,7 @@ var lsCmd = &cobra.Command{
 
 		showTokens := flagAll || flagTokens
 		showMode := flagAll || flagMode
+		showRateLimits := flagAll || flagRateLimits
 
 		showApiBase := flagAll || flagApiBase
 		showCredential := flagAll || flagCredential
@@ -97,6 +99,10 @@ var lsCmd = &cobra.Command{
 		}
 		if showTokens {
 			headers = append(headers, "MAX INPUT", "MAX OUTPUT")
+			alignments = append(alignments, ">", ">")
+		}
+		if showRateLimits {
+			headers = append(headers, "TPM", "RPM")
 			alignments = append(alignments, ">", ">")
 		}
 		if showCosts {
@@ -221,6 +227,17 @@ var lsCmd = &cobra.Command{
 					maxOutputTokens = fmt.Sprintf("%v", mt)
 				}
 				row = append(row, maxInputTokens, maxOutputTokens)
+			}
+			if showRateLimits {
+				tpm := "-"
+				if mt, ok := modelInfo["tpm"]; ok && mt != nil {
+					tpm = fmt.Sprintf("%v", mt)
+				}
+				rpm := "-"
+				if mt, ok := modelInfo["rpm"]; ok && mt != nil {
+					rpm = fmt.Sprintf("%v", mt)
+				}
+				row = append(row, tpm, rpm)
 			}
 
 			if showCosts {
@@ -432,5 +449,5 @@ func init() {
 	lsCmd.Flags().BoolVar(&flagStatus, "status", false, "Show model status (active/disabled)")
 	lsCmd.Flags().BoolVarP(&flagAll, "all", "a", false, "Show all columns")
 	lsCmd.Flags().BoolVarP(&flagOneline, "oneline", "1", false, "Model names only, on a single line")
-	lsCmd.Flags().BoolVarP(&flagUnique, "unique", "u", false, "Collapse rows that are identical across the shown columns (e.g. same name + provider). Hides ID, API base and credential columns.")
+	lsCmd.Flags().BoolVarP(&flagRateLimits, "rate-limits", "r", false, "Show TPM/RPM rate limits")
 }
