@@ -32,6 +32,9 @@ func LoadConfig(flagURL, flagMasterKey string) (*Config, error) {
 				}
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			return nil, fmt.Errorf("failed to read .env file: %w", err)
+		}
 	}
 
 	// Precedence: CLI Flag > Environment Variable (.env or system env)
@@ -49,10 +52,10 @@ func LoadConfig(flagURL, flagMasterKey string) (*Config, error) {
 	}
 
 	if url == "" {
-		return nil, fmt.Errorf("LiteLLM URL ist nicht angegeben (weder per --url, LITELLM_URL noch in .env)")
+		return nil, fmt.Errorf("LiteLLM URL not specified (neither via --url, LITELLM_URL nor in .env)")
 	}
 	if masterKey == "" {
-		return nil, fmt.Errorf("LiteLLM Master Key ist nicht angegeben (weder per --master-key, LITELLM_MASTER_KEY/MASTER_KEY noch in .env)")
+		return nil, fmt.Errorf("LiteLLM Master Key not specified (neither via --master-key, LITELLM_MASTER_KEY/MASTER_KEY nor in .env)")
 	}
 
 	return &Config{
