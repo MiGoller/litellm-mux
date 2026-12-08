@@ -8,6 +8,7 @@ import (
 type FilterMatch struct {
 	ColIndex int
 	Regex    *regexp.Regexp
+	Negate   bool
 }
 
 func ParseFilters(filterStrs []string, headers []string) ([]FilterMatch, []string) {
@@ -40,9 +41,14 @@ func ParseFilters(filterStrs []string, headers []string) ([]FilterMatch, []strin
 			}
 		}
 
+		negate := strings.HasPrefix(patternStr, "!")
+		if negate {
+			patternStr = patternStr[1:]
+		}
+
 		re, err := regexp.Compile("(?i)" + strings.TrimSpace(patternStr))
 		if err == nil {
-			filters = append(filters, FilterMatch{ColIndex: colIdx, Regex: re})
+			filters = append(filters, FilterMatch{ColIndex: colIdx, Regex: re, Negate: negate})
 		} else {
 			rawFilters = append(rawFilters, fStr)
 		}
@@ -53,21 +59,22 @@ func ParseFilters(filterStrs []string, headers []string) ([]FilterMatch, []strin
 
 func EvaluateRow(row []string, filters []FilterMatch) bool {
 	for _, f := range filters {
+		matched := false
 		if f.ColIndex >= 0 && f.ColIndex < len(row) {
-			if !f.Regex.MatchString(row[f.ColIndex]) {
-				return false
-			}
+			matched = f.Regex.MatchString(row[f.ColIndex])
 		} else {
-			matchedAny := false
 			for _, val := range row {
 				if f.Regex.MatchString(val) {
-					matchedAny = true
+					matched = true
 					break
 				}
 			}
-			if !matchedAny {
-				return false
-			}
+		}
+		if f.Negate {
+			matched = !matched
+		}
+		if !matched {
+			return false
 		}
 	}
 	return true
