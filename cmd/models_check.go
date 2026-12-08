@@ -279,6 +279,7 @@ func checkModelOnline(apiClient *client.Client, m models.ModelData) (bool, error
 	onlineClient := *apiClient
 	onlineClient.HTTPClient = &http.Client{Timeout: time.Duration(flagCheckTimeout) * time.Second}
 
+	endpoint := "/chat/completions"
 	payload := map[string]interface{}{
 		"model": modelName,
 		"messages": []map[string]string{
@@ -287,8 +288,16 @@ func checkModelOnline(apiClient *client.Client, m models.ModelData) (bool, error
 		"max_tokens": 1,
 	}
 
+	if modelMode(m) == "embedding" {
+		endpoint = "/embeddings"
+		payload = map[string]interface{}{
+			"model": modelName,
+			"input":  "Hi",
+		}
+	}
+
 	var result map[string]interface{}
-	err := onlineClient.Request("POST", "/chat/completions", payload, &result)
+	err := onlineClient.Request("POST", endpoint, payload, &result)
 	if err != nil {
 		errStr := err.Error()
 		reason := reasonFromError(errStr)
@@ -300,6 +309,16 @@ func checkModelOnline(apiClient *client.Client, m models.ModelData) (bool, error
 		return false, err, action, reason
 	}
 	return true, nil, "", ""
+}
+
+// modelMode returns the deployment mode of a model (e.g. "chat", "embedding").
+func modelMode(m models.ModelData) string {
+	for _, mp := range []map[string]interface{}{m.LitellmParams, m.ModelInfo} {
+		if mode, ok := mp["mode"].(string); ok && mode != "" {
+			return strings.ToLower(mode)
+		}
+	}
+	return "chat"
 }
 
 // reasonFromError extracts a short reason string from the error message.

@@ -132,6 +132,10 @@ litellm-mux models -f "provider:!gemini" models check
 # End-to-end online check: send a minimal completion request per model
 litellm-mux models check --online --timeout 30 --verbose
 
+# The request endpoint follows the model mode: chat models are checked via
+# /chat/completions, embedding models via /embeddings
+litellm-mux models check -f "mode:embedding" --online
+
 # Check and automatically tag/block unreachable models on the LiteLLM proxy
 litellm-mux models check --online --tag-on-failure --tag-name unreachable --tag-name-not-found "not found" --block-on "not_found"
 
