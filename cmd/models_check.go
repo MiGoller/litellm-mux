@@ -20,6 +20,7 @@ var (
 	flagCheckTimeout    int
 	flagTagOnFailure    bool
 	flagTagName         string
+	flagTagNameNotFound string
 )
 
 type checkResult struct {
@@ -57,7 +58,7 @@ Examples:
   litellm-mux models -f "provider:deepinfra" models check
   litellm-mux models --online
   litellm-mux models check --json --online
-  litellm-mux models --online --tag-on-failure --tag-name unreachable`,
+  litellm-mux models --online --tag-on-failure --tag-name unreachable --tag-name-not-found "not found"`,
 	Run: func(cmd *cobra.Command, args []string) {
 		cfg := GetConfig()
 		apiClient := client.NewClient(cfg.LiteLLMURL, cfg.MasterKey)
@@ -151,7 +152,11 @@ Examples:
 					reason = err.Error()
 					allReachable = false
 					if flagTagOnFailure && action != "" {
-						if err := applyRemediation(apiClient, m, action, flagTagName); err != nil {
+						tagToUse := flagTagName
+						if action == "tag_and_disable" {
+							tagToUse = flagTagNameNotFound
+						}
+						if err := applyRemediation(apiClient, m, action, tagToUse); err != nil {
 							fmt.Fprintf(os.Stderr, "Error tagging %s: %v\n", mName, err)
 						}
 					}
@@ -160,7 +165,11 @@ Examples:
 					reason = "online check returned non-2xx"
 					allReachable = false
 					if flagTagOnFailure && action != "" {
-						if err := applyRemediation(apiClient, m, action, flagTagName); err != nil {
+						tagToUse := flagTagName
+						if action == "tag_and_disable" {
+							tagToUse = flagTagNameNotFound
+						}
+						if err := applyRemediation(apiClient, m, action, tagToUse); err != nil {
 							fmt.Fprintf(os.Stderr, "Error tagging %s: %v\n", mName, err)
 						}
 					}
@@ -413,5 +422,6 @@ func init() {
 	checkCmd.Flags().IntVar(&flagCheckTimeout, "timeout", 15, "Timeout in seconds for the online check (only used with --online)")
 	checkCmd.Flags().BoolVar(&flagTagOnFailure, "tag-on-failure", false, "Tag models that fail the online check (only used with --online)")
 	checkCmd.Flags().StringVar(&flagTagName, "tag-name", "unreachable", "Tag name to apply to unreachable models (only used with --tag-on-failure)")
+	checkCmd.Flags().StringVar(&flagTagNameNotFound, "tag-name-not-found", "not found", "Tag name to apply to models that no longer exist (only used with --tag-on-failure)")
 	modelsCmd.AddCommand(checkCmd)
 }
