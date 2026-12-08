@@ -14,13 +14,15 @@ import (
 )
 
 var (
-	flagCheckJSON       bool
-	flagCheckOnline     bool
-	flagCheckVerbose    bool
-	flagCheckTimeout    int
-	flagTagOnFailure    bool
-	flagTagName         string
-	flagTagNameNotFound string
+	flagCheckJSON           bool
+	flagCheckOnline         bool
+	flagCheckVerbose        bool
+	flagCheckTimeout        int
+	flagTagOnFailure        bool
+	flagTagName             string
+	flagTagNameNotFound     string
+	flagBlockOn             string
+	flagNoBlock             bool
 )
 
 type checkResult struct {
@@ -52,13 +54,18 @@ With --tag-on-failure, models that fail the online check are tagged on the
 LiteLLM proxy. Models that time out are only tagged; models that no longer
 exist (HTTP 404) are tagged and disabled.
 
+With --block-on, specify which error reasons should trigger blocking
+(comma-separated: not_found,timeout,unauthorized,server_error,blocked).
+Default is "not_found". Use empty string to never block.
+
 Examples:
   litellm-mux models check
   litellm-mux models check gpt-4o claude-3
   litellm-mux models -f "provider:deepinfra" models check
   litellm-mux models --online
   litellm-mux models check --json --online
-  litellm-mux models --online --tag-on-failure --tag-name unreachable --tag-name-not-found "not found"`,
+  litellm-mux models --online --tag-on-failure --tag-name unreachable --tag-name-not-found "not found"
+  litellm-mux models --online --tag-on-failure --block-on "not_found,timeout"`,
 	Run: func(cmd *cobra.Command, args []string) {
 		cfg := GetConfig()
 		apiClient := client.NewClient(cfg.LiteLLMURL, cfg.MasterKey)
@@ -134,7 +141,6 @@ Examples:
 
 			reachable := true
 			var reason string
-			var action string
 			if disabled {
 				reachable = false
 				reason = "model is disabled/blocked"
@@ -144,12 +150,10 @@ Examples:
 					fmt.Printf(" %s Checking online: %s (%s) ...\n", colorCyan("🔍"), mName, modelID)
 				}
 				start := time.Now()
-				ok, err, act := checkModelOnline(apiClient, m)
+				ok, err, action, reason := checkModelOnline(apiClient, m)
 				durationMs := time.Since(start).Milliseconds()
-				action = act
 				if err != nil {
 					reachable = false
-					reason = err.Error()
 					allReachable = false
 					if flagTagOnFailure && action != "" {
 						tagToUse := flagTagName
@@ -261,13 +265,13 @@ func statusIconAndColor(r checkResult) (string, string) {
 	return colorGreen("✅"), "green"
 }
 
-func checkModelOnline(apiClient *client.Client, m models.ModelData) (bool, error, string) {
+func checkModelOnline(apiClient *client.Client, m models.ModelData) (bool, error, string, string) {
 	modelName := m.ModelName
 	if modelName == "" {
 		if mn, ok := m.ModelInfo["model_name"].(string); ok {
 			modelName = mn
 		} else {
-			return false, fmt.Errorf("no model name available"), ""
+			return false, fmt.Errorf("no model name available"), "", ""
 		}
 	}
 
@@ -287,15 +291,53 @@ func checkModelOnline(apiClient *client.Client, m models.ModelData) (bool, error
 	err := onlineClient.Request("POST", "/chat/completions", payload, &result)
 	if err != nil {
 		errStr := err.Error()
-		if strings.Contains(errStr, "context deadline exceeded") || strings.Contains(errStr, "Client.Timeout exceeded") {
-			return false, err, "tag"
+		reason := reasonFromError(errStr)
+		shouldBlock := shouldBlockOnReason(reason)
+		action := "tag"
+		if shouldBlock {
+			action = "tag_and_disable"
 		}
-		if strings.Contains(errStr, "status 404") || strings.Contains(errStr, "404") {
-			return false, err, "tag_and_disable"
-		}
-		return false, err, "tag"
+		return false, err, action, reason
 	}
-	return true, nil, ""
+	return true, nil, "", ""
+}
+
+// reasonFromError extracts a short reason string from the error message.
+func reasonFromError(errStr string) string {
+	lower := strings.ToLower(errStr)
+	if strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "client.timeout exceeded") {
+		return "timeout"
+	}
+	if strings.Contains(lower, "status 404") || strings.Contains(lower, "404") || strings.Contains(lower, "notfounderror") || strings.Contains(lower, "no longer available") {
+		return "not_found"
+	}
+	if strings.Contains(lower, "status 401") || strings.Contains(lower, "unauthorized") {
+		return "unauthorized"
+	}
+	if strings.Contains(lower, "status 5") {
+		return "server_error"
+	}
+	if strings.Contains(lower, "permission denied") || strings.Contains(lower, "model is blocked") {
+		return "blocked"
+	}
+	return "unknown"
+}
+
+// shouldBlockOnReason returns true if the given reason should trigger blocking based on the --block-on flag.
+func shouldBlockOnReason(reason string) bool {
+	if flagNoBlock {
+		return false
+	}
+	if flagBlockOn == "" {
+		// Default: block on not_found (preserves backward compatibility)
+		return reason == "not_found"
+	}
+	for _, r := range strings.Split(flagBlockOn, ",") {
+		if strings.TrimSpace(r) == reason {
+			return true
+		}
+	}
+	return false
 }
 
 func applyRemediation(apiClient *client.Client, m models.ModelData, action, tagName string) error {
@@ -307,19 +349,11 @@ func applyRemediation(apiClient *client.Client, m models.ModelData, action, tagN
 		return fmt.Errorf("no model ID available for remediation")
 	}
 
-	// Copy existing litellm_params and model_info
+	// First, update tags via /model/update (tags work correctly there)
 	lpCopy := make(map[string]interface{})
 	for k, v := range m.LitellmParams {
 		lpCopy[k] = v
 	}
-	miCopy := make(map[string]interface{})
-	for k, v := range m.ModelInfo {
-		if k != "id" && k != "db_model" && k != "key" {
-			miCopy[k] = v
-		}
-	}
-
-	// Add tag
 	existingTags := lpCopy["tags"]
 	var tags []string
 	if existingTags != nil {
@@ -334,7 +368,6 @@ func applyRemediation(apiClient *client.Client, m models.ModelData, action, tagN
 			tags = append(tags, t)
 		}
 	}
-	// Avoid duplicate tag
 	found := false
 	for _, t := range tags {
 		if t == tagName {
@@ -347,9 +380,19 @@ func applyRemediation(apiClient *client.Client, m models.ModelData, action, tagN
 	}
 	lpCopy["tags"] = tags
 
+	// Then block/unblock using dedicated endpoints
 	if action == "tag_and_disable" {
-		lpCopy["blocked"] = true
-		miCopy["blocked"] = true
+		if err := apiClient.BlockModel(modelID); err != nil {
+			return fmt.Errorf("block model failed: %w", err)
+		}
+	}
+
+	// Always update tags via /model/update
+	miCopy := make(map[string]interface{})
+	for k, v := range m.ModelInfo {
+		if k != "id" && k != "db_model" && k != "key" {
+			miCopy[k] = v
+		}
 	}
 	miCopy["id"] = modelID
 
@@ -358,8 +401,7 @@ func applyRemediation(apiClient *client.Client, m models.ModelData, action, tagN
 		"litellm_params": lpCopy,
 	}
 
-	var result map[string]interface{}
-	return apiClient.Request("POST", "/model/update", payload, &result)
+	return apiClient.Request("POST", "/model/update", payload, nil)
 }
 
 func countUnreachable(results []checkResult) int {
@@ -421,7 +463,9 @@ func init() {
 	checkCmd.Flags().BoolVarP(&flagCheckVerbose, "verbose", "v", false, "Verbose output: show which model is currently being checked online")
 	checkCmd.Flags().IntVar(&flagCheckTimeout, "timeout", 15, "Timeout in seconds for the online check (only used with --online)")
 	checkCmd.Flags().BoolVar(&flagTagOnFailure, "tag-on-failure", false, "Tag models that fail the online check (only used with --online)")
-	checkCmd.Flags().StringVar(&flagTagName, "tag-name", "unreachable", "Tag name to apply to unreachable models (only used with --tag-on-failure)")
+	checkCmd.Flags().StringVar(&flagTagName, "tag-name", "unreachable", "Tag name to apply to unreachable/timeout models (only used with --tag-on-failure)")
 	checkCmd.Flags().StringVar(&flagTagNameNotFound, "tag-name-not-found", "not found", "Tag name to apply to models that no longer exist (only used with --tag-on-failure)")
+	checkCmd.Flags().StringVar(&flagBlockOn, "block-on", "not_found", "Comma-separated list of error reasons that should trigger blocking (e.g. not_found,timeout,unauthorized,server_error).")
+	checkCmd.Flags().BoolVar(&flagNoBlock, "no-block", false, "Never block models, only tag them (overrides --block-on)")
 	modelsCmd.AddCommand(checkCmd)
 }

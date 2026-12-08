@@ -38,13 +38,17 @@ var disableCmd = &cobra.Command{
 func isModelCurrentlyBlocked(m models.ModelData) bool {
 	for _, mp := range []map[string]interface{}{m.ModelInfo, m.LitellmParams} {
 		if dl, ok := mp["blocked"]; ok {
+			val := false
 			switch v := dl.(type) {
 			case bool:
-				return v
+				val = v
 			case string:
-				return v == "true" || v == "1"
+				val = (v == "true" || v == "1")
 			case float64:
-				return v == 1
+				val = (v == 1)
+			}
+			if val {
+				return true
 			}
 		}
 	}
@@ -203,12 +207,25 @@ func enableDisableCmdRun(cmd *cobra.Command, args []string) {
 	}
 
 	for _, p := range plans {
-		var result map[string]interface{}
-		err := apiClient.Request("POST", "/model/update", p.Payload, &result)
+		var err error
+		if flagEnableDisable {
+			err = apiClient.UnblockModel(p.ModelID)
+		} else {
+			err = apiClient.BlockModel(p.ModelID)
+		}
 		if err != nil {
 			fmt.Printf("Error %s model %s: %v\n", actionStr, p.ModelName, err)
 		} else {
 			fmt.Printf("Successfully %s: %s\n", actionStr, p.ModelName)
+		}
+
+		// Also update tags/etc via /model/update if payload has other changes
+		if p.Payload != nil && len(p.Payload) > 0 {
+			var result map[string]interface{}
+			err := apiClient.Request("POST", "/model/update", p.Payload, &result)
+			if err != nil {
+				fmt.Printf("Warning: %s succeeded but tag update failed for %s: %v\n", actionStr, p.ModelName, err)
+			}
 		}
 	}
 }

@@ -68,3 +68,13 @@ func (c *Client) Request(method, endpoint string, body interface{}, result inter
 
 	return nil
 }
+
+func (c *Client) BlockModel(modelID string) error {
+	var result map[string]interface{}
+	return c.Request("POST", "/model/block", map[string]string{"model_id": modelID}, &result)
+}
+
+func (c *Client) UnblockModel(modelID string) error {
+	var result map[string]interface{}
+	return c.Request("POST", "/model/unblock", map[string]string{"model_id": modelID}, &result)
+}

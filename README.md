@@ -7,7 +7,8 @@ A Go-based CLI and proxy tool for managing models on [LiteLLM](https://docs.lite
 ## Features
 
 - **List models** (`models ls`) with selectable columns: provider, provider model string, LiteLLM model ID, tags, guardrails, status, max tokens, input/output costs, cache read/write costs, mode, API base, and credential
-- **Filtering** with reusable regex filters, optionally scoped to any column (e.g. `provider:deepinfra`, `status:active`)
+- **Check models** (`models check`) to verify models are configured and reachable, optionally sending a minimal completion request (`--online`) and auto-tagging/disabling unreachable models (`--tag-on-failure`)
+- **Filtering** with reusable regex filters, optionally scoped to any column (e.g. `provider:deepinfra`, `status:active`), including negation (`provider:!gemini`)
 - **Delete models** (`models rm`) by exact name/ID or by filter, with dry-run and confirmation prompt
 - **Copy / multiplex models** (`models copy`) to another provider or credential, optionally fanning out across all other credentials of the target provider
 - **Enable / Disable models** (`models enable` / `models disable`) to block or unblock model access without deleting historical data
@@ -113,6 +114,36 @@ litellm-mux models -f "provider:gemini" guardrails add --guardrail "my-guardrail
 litellm-mux models -f "provider:gemini" costs set --input 0.15 --output 0.60 --cache-read 0.03 --cache-write 0.07
 ```
 
+### Check models
+
+Verify that models are present on the LiteLLM proxy and not disabled/blocked:
+
+```bash
+# Check configuration state of all models (default)
+litellm-mux models check
+
+# Check specific models by name or ID
+litellm-mux models check gpt-4o claude-3
+
+# Check models matching a filter (negation supported with !)
+litellm-mux models -f "provider:gemini" models check
+litellm-mux models -f "provider:!gemini" models check
+
+# End-to-end online check: send a minimal completion request per model
+litellm-mux models check --online --timeout 30 --verbose
+
+# Check and automatically tag/block unreachable models on the LiteLLM proxy
+litellm-mux models check --online --tag-on-failure --tag-name unreachable --tag-name-not-found "not found" --block-on "not_found"
+
+# Check online without blocking anything, only tagging
+litellm-mux models check --online --tag-on-failure --no-block
+
+# Machine-readable output
+litellm-mux models check --json --online
+```
+
+Flags for `models check`: `--online`, `--timeout` (default 15s), `--tag-on-failure`, `--tag-name` (default `unreachable`), `--tag-name-not-found` (default `not found`), `--block-on` (default `not_found`), `--no-block`, `-v/--verbose`, `--json`.
+
 ### Copy / multiplex models
 
 ```bash
@@ -144,6 +175,7 @@ cmd/models_copy.go        # `models copy`
 cmd/models_tag.go         # `models tags ls/add/rm`
 cmd/models_guardrails.go  # `models guardrails ls/add/rm`
 cmd/models_enable.go      # `models enable / disable`
+cmd/models_check.go        # `models check`
 cmd/models_costs.go       # `models costs set`
 internal/config/          # Config resolution (flags > env > .env)
 internal/client/          # LiteLLM API client (Bearer auth)

@@ -11,7 +11,7 @@ import (
 var (
 	flagURL       string
 	flagMasterKey string
-	version       = "dev"
+	version       = "0.3.0"
 	commit        = "none"
 	date          = "unknown"
 )
