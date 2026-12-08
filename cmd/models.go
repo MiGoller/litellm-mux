@@ -248,4 +248,5 @@ func init() {
 	modelsCmd.AddCommand(rmCmd)
 	modelsCmd.AddCommand(copyCmd)
 	modelsCmd.AddCommand(tagCmd)
+	modelsCmd.AddCommand(checkCmd)
 }
