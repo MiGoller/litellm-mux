@@ -41,8 +41,9 @@ var lsCmd = &cobra.Command{
 		}
 
 		showTokens := flagAll || flagTokens
-		showCosts := flagAll || flagCosts
+		showInputTokens := flagAll
 		showMode := flagAll || flagMode
+
 		showApiBase := flagAll || flagApiBase
 		showCredential := flagAll || flagCredential
 		showModelStr := flagAll || flagModelStr
@@ -51,6 +52,7 @@ var lsCmd = &cobra.Command{
 		showGuardrails := flagAll || flagGuardrails
 		showStatus := flagAll || flagStatus
 
+		showCosts := flagAll || flagCosts
 		if !flagMinimal && !flagTokens && !flagCosts && !flagMode && !flagApiBase && !flagCredential && !flagModelStr && !flagModelID && !flagTags && !flagGuardrails && !flagStatus && !flagAll && !flagOneline {
 			showTokens = true
 			showCosts = true
@@ -96,6 +98,10 @@ var lsCmd = &cobra.Command{
 		}
 		if showTokens {
 			headers = append(headers, "MAX TOKENS")
+			alignments = append(alignments, ">")
+		}
+		if showInputTokens {
+			headers = append(headers, "MAX INPUT")
 			alignments = append(alignments, ">")
 		}
 		if showCosts {
@@ -208,12 +214,21 @@ var lsCmd = &cobra.Command{
 
 			if showTokens {
 				maxTokens := "-"
-				if mt, ok := modelInfo["max_tokens"]; ok && mt != nil {
+				if mt, ok := modelInfo["max_output_tokens"]; ok && mt != nil {
+					maxTokens = fmt.Sprintf("%v", mt)
+				} else if mt, ok := modelInfo["max_tokens"]; ok && mt != nil {
 					maxTokens = fmt.Sprintf("%v", mt)
 				} else if mt, ok := litellmParams["max_tokens"]; ok && mt != nil {
 					maxTokens = fmt.Sprintf("%v", mt)
 				}
 				row = append(row, maxTokens)
+			}
+			if showInputTokens {
+				maxInputTokens := "-"
+				if mt, ok := modelInfo["max_input_tokens"]; ok && mt != nil {
+					maxInputTokens = fmt.Sprintf("%v", mt)
+				}
+				row = append(row, maxInputTokens)
 			}
 
 			if showCosts {
