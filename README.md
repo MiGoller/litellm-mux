@@ -114,6 +114,65 @@ litellm-mux models -f "provider:gemini" guardrails add --guardrail "my-guardrail
 litellm-mux models -f "provider:gemini" costs set --input 0.15 --output 0.60 --cache-read 0.03 --cache-write 0.07
 ```
 
+### Sync provider prices and context (`models update`)
+
+For OpenAI-compatible providers (e.g. Lyceum, Requesty) that you had to add as
+custom providers, `litellm-mux` can fetch the provider's model list together
+with its pricing and context information and sync it into the matching
+LiteLLM models (`/model/update`).
+
+```bash
+# Dry-run: preview what would be updated (models named lyceum/<provider-model-id>)
+litellm-mux models update --prefix lyceum --provider openai \
+    --api-key "$LYCEUM_KEY" \
+    --models-url https://api.lyceum.ai/v1/models \
+    --dry-run
+
+# Apply the price / context sync
+litellm-mux models update --prefix lyceum --provider openai \
+    --api-key "$LYCEUM_KEY" \
+    --models-url https://api.lyceum.ai/v1/models -y
+
+# Scope to a subset of LiteLLM models with a filter
+litellm-mux models -f "provider:openai" update --prefix deepinfra \
+    --api-key "$DEEPINFRA_KEY" \
+    --models-url https://api.deepinfra.com/v1/models
+
+# Provider lists prices per 1M tokens instead of per token
+litellm-mux models update --prefix novita --provider openai \
+    --api-key "$NOVITA_KEY" \
+    --models-url https://api.novita.ai/v1/models \
+    --price-unit 1m
+```
+
+How it works:
+
+1. `GET <models-url>` is called with `Authorization: Bearer <api-key>` and the
+   model list is parsed (OpenAI-compatible `{"data": [...]}` or a bare array).
+2. For each provider model, input/output price (per token) and the context
+   window are extracted. Supported formats include flat fields
+   (`pricing.prompt` / `pricing.completion`, `input_cost_per_token` /
+   `output_cost_per_token`) and structured modality pricing (e.g. Lyceum:
+   `input_modalities[].pricing[]` / `output_modalities[].pricing[]` with
+   `meter`, `unit_price` and `currency`). Cache read/write costs and
+   `max_output_tokens` are picked up as well. When a provider lists multiple
+   currencies, `--currency` (default `USD`) selects which one to use. Field
+   names can be overridden with `--input-field`, `--output-field`,
+   `--cache-read-field`, `--cache-write-field` and `--context-field`.
+3. LiteLLM models are selected for the provider via `--prefix` (models named
+   `<prefix>/<provider-model-id>`), `--provider` (`custom_llm_provider`,
+   typically `openai`), `--api-base` (derived automatically from
+   `--models-url`), positional model names/IDs, or the persistent `-f` filter.
+   At least one selector is required.
+4. With `--prefix` the LiteLLM model name is stripped of the prefix to obtain
+   the provider model id, which is matched against a model from the provider's
+   list. Its `input_cost_per_token`, `output_cost_per_token`,
+   `cache_read_input_token_cost`, `cache_creation_input_token_cost`,
+   `max_tokens`, `max_input_tokens` and `max_output_tokens` are then updated
+   via `/model/update`.
+5. Use `--dry-run` to inspect the plan, `--yes` to skip the confirmation
+   prompt.
+
 ### Configure model parameters
 
 ```bash
