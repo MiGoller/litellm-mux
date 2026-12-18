@@ -143,6 +143,40 @@ func TestExtractContextOverrideField(t *testing.T) {
 	}
 }
 
+func TestExtractPricingAndContextDeepInfra(t *testing.T) {
+	raw := map[string]interface{}{
+		"id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+		"metadata": map[string]interface{}{
+			"context_length": 1048576,
+			"max_tokens":     1048576,
+			"pricing": map[string]interface{}{
+				"input_tokens":      0.2,
+				"output_tokens":     0.6,
+				"cache_read_tokens": 0.006,
+			},
+		},
+	}
+	m := Model{}
+	m.extractPricing(raw, Options{})
+	m.extractContext(raw, Options{})
+
+	if m.InputCostPerToken == nil || *m.InputCostPerToken != 0.2 {
+		t.Fatalf("unexpected input cost: %v", m.InputCostPerToken)
+	}
+	if m.OutputCostPerToken == nil || *m.OutputCostPerToken != 0.6 {
+		t.Fatalf("unexpected output cost: %v", m.OutputCostPerToken)
+	}
+	if m.CacheReadCostPerToken == nil || *m.CacheReadCostPerToken != 0.006 {
+		t.Fatalf("unexpected cache read cost: %v", m.CacheReadCostPerToken)
+	}
+	if m.ContextWindow == nil || *m.ContextWindow != 1048576 {
+		t.Fatalf("unexpected context: %v", m.ContextWindow)
+	}
+	if m.MaxOutputTokens != nil {
+		t.Fatalf("metadata.max_tokens mirrors context_length and must not be used as max output, got %v", *m.MaxOutputTokens)
+	}
+}
+
 func TestClassifyMeter(t *testing.T) {
 	cases := map[string]string{
 		"serverless_inference_prompt_tokens":        "input",

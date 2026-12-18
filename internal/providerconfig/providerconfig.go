@@ -11,20 +11,20 @@ import (
 // ProviderConfig describes a single OpenAI-compatible provider whose prices
 // and context info should be synced into LiteLLM.
 type ProviderConfig struct {
-	Name          string `yaml:"name"`
-	APIKey        string `yaml:"api_key"`
-	APIKeyEnv     string `yaml:"api_key_env"`
-	ModelsURL     string `yaml:"models_url"`
-	Prefix        string `yaml:"prefix"`
-	Provider      string `yaml:"provider"`
-	APIBase       string `yaml:"api_base"`
-	Currency      string `yaml:"currency"`
-	PriceUnit     string `yaml:"price_unit"`
-	InputField    string `yaml:"input_field"`
-	OutputField   string `yaml:"output_field"`
-	CacheReadField string `yaml:"cache_read_field"`
+	Name            string `yaml:"name"`
+	APIKey          string `yaml:"api_key"`
+	APIKeyEnv       string `yaml:"api_key_env"`
+	ModelsURL       string `yaml:"models_url"`
+	Prefix          string `yaml:"prefix"`
+	Provider        string `yaml:"provider"`
+	APIBase         string `yaml:"api_base"`
+	Currency        string `yaml:"currency"`
+	PriceUnit       string `yaml:"price_unit"`
+	InputField      string `yaml:"input_field"`
+	OutputField     string `yaml:"output_field"`
+	CacheReadField  string `yaml:"cache_read_field"`
 	CacheWriteField string `yaml:"cache_write_field"`
-	ContextField  string `yaml:"context_field"`
+	ContextField    string `yaml:"context_field"`
 }
 
 // Config is the top-level structure of the providers configuration file.
@@ -60,15 +60,15 @@ func Load(path string) ([]ProviderConfig, error) {
 		p.CacheWriteField = expandEnv(p.CacheWriteField)
 		p.ContextField = expandEnv(p.ContextField)
 
-	if p.APIKey == "" && p.APIKeyEnv != "" {
-		if envVal := os.Getenv(p.APIKeyEnv); envVal != "" {
-			p.APIKey = envVal
-		} else {
-			// Treat the api_key_env value itself as the literal key so users
-			// can put the key directly under api_key_env as well.
-			p.APIKey = p.APIKeyEnv
+		if p.APIKey == "" && p.APIKeyEnv != "" {
+			if envVal := os.Getenv(p.APIKeyEnv); envVal != "" {
+				p.APIKey = envVal
+			} else {
+				// Treat the api_key_env value itself as the literal key so users
+				// can put the key directly under api_key_env as well.
+				p.APIKey = p.APIKeyEnv
+			}
 		}
-	}
 		if p.Currency == "" {
 			p.Currency = "USD"
 		}

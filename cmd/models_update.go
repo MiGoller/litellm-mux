@@ -101,17 +101,23 @@ Examples:
 		cfg := GetConfig()
 		apiClient := client.NewClient(cfg.LiteLLMURL, cfg.MasterKey)
 
-		globalPricePer1M := flagUpdatePriceUnit == "1m"
+		// An explicitly passed --price-unit overrides the per-provider setting
+		// in config-file mode; otherwise each provider's price_unit is used.
+		priceUnitOverride := ""
+		if cmd.Flags().Changed("price-unit") {
+			priceUnitOverride = flagUpdatePriceUnit
+		}
 
 		if flagUpdateConfig != "" {
-			if err := runUpdateMulti(apiClient, globalPricePer1M, flagUpdateDryRun, flagUpdateYes, args, flagUpdateConfig); err != nil {
+			if err := runUpdateMulti(apiClient, priceUnitOverride, flagUpdateDryRun, flagUpdateYes, args, flagUpdateConfig); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		}
 
-		if err := runUpdateSingle(apiClient, globalPricePer1M, flagUpdateDryRun, flagUpdateYes, args); err != nil {
+		pricePer1M := flagUpdatePriceUnit == "1m"
+		if err := runUpdateSingle(apiClient, pricePer1M, flagUpdateDryRun, flagUpdateYes, args); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
@@ -123,7 +129,7 @@ func init() {
 	updateModelsCmd.Flags().StringVar(&flagUpdateProvider, "provider", "", "Provider name (matches custom_llm_provider, e.g. openai)")
 	updateModelsCmd.Flags().StringVar(&flagUpdateAPIKey, "api-key", "", "Provider API key (required for single-provider mode)")
 	updateModelsCmd.Flags().StringVar(&flagUpdateModelsURL, "models-url", "", "Provider models endpoint URL (required for single-provider mode)")
-	updateModelsCmd.Flags().StringVar(&flagUpdateAPIBase, "api-base", "", "LiteLLM api_base to match (derived from --models-url if omitted)")
+	updateModelsCmd.Flags().StringVar(&flagUpdateAPIBase, "api-base", "", "Only match LiteLLM models with this exact api_base (optional)")
 	updateModelsCmd.Flags().StringVar(&flagUpdatePriceUnit, "price-unit", "token", "Price unit from provider: token (default) or 1m")
 	updateModelsCmd.Flags().StringVar(&flagUpdateCurrency, "currency", "USD", "Currency to pick when provider lists multiple currencies (e.g. USD, EUR)")
 	updateModelsCmd.Flags().StringVar(&flagUpdateInputField, "input-field", "", "Override JSON field for input price")
@@ -145,6 +151,7 @@ type updatePlan struct {
 	Payload   map[string]interface{}
 	Changes   []string
 	Matched   bool
+	Tried     []string
 	Provider  provider.Model
 }
 
@@ -188,7 +195,8 @@ func runUpdateSingle(apiClient *client.Client, pricePer1M bool, dryRun, yes bool
 }
 
 // runUpdateMulti loads providers from a YAML config and processes each one.
-func runUpdateMulti(apiClient *client.Client, pricePer1M bool, dryRun, yes bool, args []string, configPath string) error {
+// priceUnitOverride, when non-empty, overrides each provider's price_unit.
+func runUpdateMulti(apiClient *client.Client, priceUnitOverride string, dryRun, yes bool, args []string, configPath string) error {
 	providers, err := providerconfig.Load(configPath)
 	if err != nil {
 		return err
@@ -205,7 +213,11 @@ func runUpdateMulti(apiClient *client.Client, pricePer1M bool, dryRun, yes bool,
 			pc.Name = pc.ModelsURL
 		}
 		fmt.Printf("\n=== Provider: %s ===\n", pc.Name)
-		applied, plans, err := processProvider(apiClient, pc, pricePer1M, dryRun, yes, args)
+		priceUnit := pc.PriceUnit
+		if priceUnitOverride != "" {
+			priceUnit = priceUnitOverride
+		}
+		applied, plans, err := processProvider(apiClient, pc, priceUnit == "1m", dryRun, yes, args)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error processing provider %s: %v\n", pc.Name, err)
 			continue
@@ -264,11 +276,9 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 	resp := fetchModels(apiClient)
 
 	// 3. Select the LiteLLM models belonging to this provider.
-	apiBase := pc.APIBase
-	if apiBase == "" {
-		apiBase = provider.APIBase(pc.ModelsURL)
-	}
-	selected := selectProviderModels(resp, pc.Prefix, pc.Provider, apiBase, args)
+	// api_base is only used for matching when explicitly configured; many
+	// setups route via credentials so models often have no api_base set.
+	selected := selectProviderModels(resp, pc.Prefix, pc.Provider, pc.APIBase, args)
 	if len(selected) == 0 {
 		fmt.Println("No matching LiteLLM models found for this provider.")
 		return 0, 0, nil
@@ -282,8 +292,16 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 			modelID, _ = m.ModelInfo["model_id"].(string)
 		}
 
-		providerModelID := providerModelIDFor(m, pc.Prefix)
-		pm, found := provByID[providerModelID]
+		triedIDs := providerModelIDCandidates(m, pc.Prefix, pc.Provider)
+		var pm provider.Model
+		found := false
+		for _, id := range triedIDs {
+			if p, ok := provByID[id]; ok {
+				pm = p
+				found = true
+				break
+			}
+		}
 
 		lpCopy := make(map[string]interface{})
 		for k, v := range m.LitellmParams {
@@ -351,6 +369,7 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 			Payload:   payload,
 			Changes:   changes,
 			Matched:   found,
+			Tried:     triedIDs,
 			Provider:  pm,
 		})
 	}
@@ -362,6 +381,8 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 		status := "no match"
 		if p.Matched {
 			status = "update"
+		} else if len(p.Tried) > 0 {
+			status = "no match; tried " + strings.Join(p.Tried, ", ")
 		}
 		fmt.Printf("  %s (ID: %s) [%s]\n", p.ModelName, p.ModelID, status)
 		for _, ch := range p.Changes {
@@ -419,21 +440,43 @@ func formatCostPer1M(perToken float64) string {
 	return "$" + s + "/1M"
 }
 
-// providerModelIDFor derives the provider model id from a LiteLLM model.
-// With a prefix set, the name is <prefix>/<provider-model-id> and the prefix
-// is stripped. Otherwise litellm_params.model is used.
-func providerModelIDFor(m models.ModelData, prefix string) string {
-	name := enableModelDisplayName(m)
-	if prefix != "" {
-		if strings.HasPrefix(name, prefix+"/") {
-			return strings.TrimPrefix(name, prefix+"/")
+// providerModelIDCandidates derives candidate provider model ids for a
+// LiteLLM model, in match priority order:
+//  1. the model name with the configured prefix stripped
+//  2. litellm_params.model as-is
+//  3. litellm_params.model with the prefix stripped
+//  4. litellm_params.model with the provider name stripped
+//  5. the model name as-is
+func providerModelIDCandidates(m models.ModelData, prefix, providerName string) []string {
+	var ids []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
 		}
-		return ""
+		for _, existing := range ids {
+			if existing == s {
+				return
+			}
+		}
+		ids = append(ids, s)
+	}
+
+	name := enableModelDisplayName(m)
+	if prefix != "" && strings.HasPrefix(name, prefix+"/") {
+		add(strings.TrimPrefix(name, prefix+"/"))
 	}
 	if v, ok := m.LitellmParams["model"].(string); ok && v != "" {
-		return v
+		add(v)
+		if prefix != "" && strings.HasPrefix(v, prefix+"/") {
+			add(strings.TrimPrefix(v, prefix+"/"))
+		}
+		if providerName != "" && strings.HasPrefix(v, providerName+"/") {
+			add(strings.TrimPrefix(v, providerName+"/"))
+		}
 	}
-	return ""
+	add(name)
+	return ids
 }
 
 // selectProviderModels returns LiteLLM models that belong to the provider.

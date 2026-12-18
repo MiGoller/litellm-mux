@@ -15,10 +15,12 @@ providers:
   - name: deepinfra
     api_key_env: DEEPINFRA_KEY
     models_url: https://api.deepinfra.com/v1/models
-    prefix: deepinfra
-    provider: openai
+    # provider must match the LiteLLM custom_llm_provider of the models:
+    # "deepinfra" for native DeepInfra models, or "openai" when added as an
+    # OpenAI-compatible custom provider (often with a model-name prefix).
+    provider: deepinfra
     currency: USD
-    price_unit: token
+    price_unit: 1m
 
   - name: novita
     api_key_env: NOVITA_KEY

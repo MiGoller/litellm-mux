@@ -342,9 +342,11 @@ func classifyMeter(meter string) string {
 func (m *Model) extractContext(raw map[string]interface{}, opts Options) {
 	m.ContextWindow = pickIntPtr(raw, fieldCandidates(opts.ContextField, [][]string{
 		{"context_window"}, {"context_length"}, {"max_input_tokens"}, {"max_tokens"},
+		{"metadata", "context_length"}, {"metadata", "context_window"}, {"metadata", "max_input_tokens"},
 	}))
 	m.MaxOutputTokens = pickIntPtr(raw, fieldCandidates(opts.MaxOutputField, [][]string{
 		{"max_output_tokens"}, {"max_output_length"},
+		{"metadata", "max_output_tokens"}, {"metadata", "max_output_length"},
 	}))
 }
 

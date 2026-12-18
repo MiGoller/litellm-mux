@@ -165,9 +165,9 @@ How it works:
    `--cache-read-field`, `--cache-write-field` and `--context-field`.
 3. LiteLLM models are selected for the provider via `--prefix` (models named
    `<prefix>/<provider-model-id>`), `--provider` (`custom_llm_provider`,
-   typically `openai`), `--api-base` (derived automatically from
-   `--models-url`), positional model names/IDs, or the persistent `-f` filter.
-   At least one selector is required.
+   typically `openai`), `--api-base` (exact `api_base` match, optional),
+   positional model names/IDs, or the persistent `-f` filter. At least one
+   selector is required.
 4. With `--prefix` the LiteLLM model name is stripped of the prefix to obtain
    the provider model id, which is matched against a model from the provider's
    list. Its `input_cost_per_token`, `output_cost_per_token`,
@@ -194,8 +194,7 @@ providers:
   - name: deepinfra
     api_key_env: DEEPINFRA_KEY
     models_url: https://api.deepinfra.com/v1/models
-    prefix: deepinfra
-    provider: openai
+    provider: deepinfra
     currency: USD
     price_unit: 1m
   - name: novita
@@ -216,11 +215,14 @@ litellm-mux models update --config providers.yaml -y
 
 Supported fields per provider entry: `name`, `api_key` (literal, not
 recommended), `api_key_env` (env var name holding the key), `models_url`,
-`prefix`, `provider` (`custom_llm_provider` match), `api_base` (derived from
-`models_url` if omitted), `currency` (default `USD`), `price_unit` (`token` or
-`1m`, default `token`), `input_field`, `output_field`, `cache_read_field`,
+`prefix`, `provider` (`custom_llm_provider` match), `api_base` (optional exact
+`api_base` match), `currency` (default `USD`), `price_unit` (`token` or `1m`,
+default `token`), `input_field`, `output_field`, `cache_read_field`,
 `cache_write_field`, `context_field`. Environment variable placeholders
-`${VAR}` are expanded in every string field.
+`${VAR}` are expanded in every string field. `prefix` is optional and only
+needed when LiteLLM model names carry the provider prefix; matching also
+falls back to `litellm_params.model`. `price_unit` is honored per provider;
+an explicitly passed `--price-unit` overrides all providers.
 
 ### Configure model parameters
 
