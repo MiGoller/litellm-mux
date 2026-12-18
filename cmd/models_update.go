@@ -178,34 +178,59 @@ func getCurrentValue(m models.ModelData, field string) interface{} {
 }
 
 // valuesEqual compares two values for equality, handling float64 precision
-// by rounding to 1e-12 (beyond per-token precision).
+// by rounding to 1e-12 (beyond per-token precision). Numeric types are
+// compared as float64 to handle JSON (float64) vs Go int/int64.
 func valuesEqual(a, b interface{}) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	switch av := a.(type) {
-	case float64:
-		bv, ok := b.(float64)
-		if !ok {
-			return false
-		}
-		// Compare with tolerance for floating point
-		diff := av - bv
+	// Normalize numeric types to float64 for comparison
+	af, aok := toFloat64(a)
+	bf, bok := toFloat64(b)
+	if aok && bok {
+		diff := af - bf
 		if diff < 0 {
 			diff = -diff
 		}
 		return diff < 1e-12
-	case int:
-		bv, ok := b.(int)
-		return ok && av == bv
-	case int64:
-		bv, ok := b.(int64)
-		return ok && av == bv
+	}
+	switch av := a.(type) {
 	case string:
 		bv, ok := b.(string)
 		return ok && av == bv
 	default:
 		return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
+	}
+}
+
+func toFloat64(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int16:
+		return float64(n), true
+	case int8:
+		return float64(n), true
+	case uint:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	case uint32:
+		return float64(n), true
+	case uint16:
+		return float64(n), true
+	case uint8:
+		return float64(n), true
+	default:
+		return 0, false
 	}
 }
 
@@ -365,50 +390,57 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 		if found {
 			if pm.InputCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.InputCostPerToken)
-				if force || !valuesEqual(getCurrentValue(m, "input_cost_per_token"), val) {
+				cur := getCurrentValue(m, "input_cost_per_token")
+				if force || !valuesEqual(cur, val) {
 					miCopy["input_cost_per_token"] = val
 					lpCopy["input_cost_per_token"] = val
-					changes = append(changes, "INPUT: "+formatCostPer1M(val))
+					changes = append(changes, "INPUT: "+formatChangePer1M(cur, val))
 				}
 			}
 			if pm.OutputCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.OutputCostPerToken)
-				if force || !valuesEqual(getCurrentValue(m, "output_cost_per_token"), val) {
+				cur := getCurrentValue(m, "output_cost_per_token")
+				if force || !valuesEqual(cur, val) {
 					miCopy["output_cost_per_token"] = val
 					lpCopy["output_cost_per_token"] = val
-					changes = append(changes, "OUTPUT: "+formatCostPer1M(val))
+					changes = append(changes, "OUTPUT: "+formatChangePer1M(cur, val))
 				}
 			}
 			if pm.CacheReadCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.CacheReadCostPerToken)
-				if force || !valuesEqual(getCurrentValue(m, "cache_read_input_token_cost"), val) {
+				cur := getCurrentValue(m, "cache_read_input_token_cost")
+				if force || !valuesEqual(cur, val) {
 					miCopy["cache_read_input_token_cost"] = val
 					lpCopy["cache_read_input_token_cost"] = val
-					changes = append(changes, "CACHE READ: "+formatCostPer1M(val))
+					changes = append(changes, "CACHE READ: "+formatChangePer1M(cur, val))
 				}
 			}
 			if pm.CacheWriteCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.CacheWriteCostPerToken)
-				if force || !valuesEqual(getCurrentValue(m, "cache_creation_input_token_cost"), val) {
+				cur := getCurrentValue(m, "cache_creation_input_token_cost")
+				if force || !valuesEqual(cur, val) {
 					miCopy["cache_creation_input_token_cost"] = val
 					lpCopy["cache_creation_input_token_cost"] = val
-					changes = append(changes, "CACHE WRITE: "+formatCostPer1M(val))
+					changes = append(changes, "CACHE WRITE: "+formatChangePer1M(cur, val))
 				}
 			}
 			if pm.ContextWindow != nil {
 				ctx := *pm.ContextWindow
-				if force || !valuesEqual(getCurrentValue(m, "max_input_tokens"), ctx) {
+				cur := getCurrentValue(m, "max_input_tokens")
+				if force || !valuesEqual(cur, ctx) {
 					miCopy["max_input_tokens"] = ctx
-					changes = append(changes, fmt.Sprintf("CONTEXT: %d tokens", ctx))
+					changes = append(changes, fmt.Sprintf("CONTEXT: %s → %d tokens", formatInt(cur), ctx))
 				}
 			}
 			if pm.MaxOutputTokens != nil {
 				mo := *pm.MaxOutputTokens
-				if force || !valuesEqual(getCurrentValue(m, "max_output_tokens"), mo) || !valuesEqual(getCurrentValue(m, "max_tokens"), mo) {
+				curOut := getCurrentValue(m, "max_output_tokens")
+				curTok := getCurrentValue(m, "max_tokens")
+				if force || !valuesEqual(curOut, mo) || !valuesEqual(curTok, mo) {
 					miCopy["max_output_tokens"] = mo
 					miCopy["max_tokens"] = mo
 					lpCopy["max_tokens"] = mo
-					changes = append(changes, fmt.Sprintf("MAX OUTPUT: %d tokens", mo))
+					changes = append(changes, fmt.Sprintf("MAX OUTPUT: %s → %d tokens", formatInt(curOut), mo))
 				}
 			}
 		}
@@ -496,6 +528,81 @@ func formatCostPer1M(perToken float64) string {
 		s = "0"
 	}
 	return "$" + s + "/1M"
+}
+
+// formatChangePer1M renders old→new for per-token costs in $/1M.
+func formatChangePer1M(oldVal, newVal interface{}) string {
+	oldStr := formatPerTokenOrNone(oldVal)
+	newStr := formatCostPer1MValue(newVal)
+	return oldStr + " → " + newStr
+}
+
+// formatCostPer1MValue formats a per-token value (float64 or int) as $/1M.
+func formatCostPer1MValue(v interface{}) string {
+	var f float64
+	switch n := v.(type) {
+	case float64:
+		f = n
+	case int:
+		f = float64(n)
+	case int64:
+		f = float64(n)
+	default:
+		return "?"
+	}
+	return formatCostPer1M(f)
+}
+
+// formatPerTokenOrNone formats a current value as $/1M, or "unset" if nil/0.
+func formatPerTokenOrNone(v interface{}) string {
+	if v == nil {
+		return "unset"
+	}
+	switch n := v.(type) {
+	case float64:
+		if n == 0 {
+			return "unset"
+		}
+		return formatCostPer1M(n)
+	case int:
+		if n == 0 {
+			return "unset"
+		}
+		return formatCostPer1M(float64(n))
+	case int64:
+		if n == 0 {
+			return "unset"
+		}
+		return formatCostPer1M(float64(n))
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+// formatInt formats an int value or "unset" if nil/0.
+func formatInt(v interface{}) string {
+	if v == nil {
+		return "unset"
+	}
+	switch n := v.(type) {
+	case int:
+		if n == 0 {
+			return "unset"
+		}
+		return strconv.Itoa(n)
+	case int64:
+		if n == 0 {
+			return "unset"
+		}
+		return strconv.FormatInt(n, 10)
+	case float64:
+		if n == 0 {
+			return "unset"
+		}
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
 }
 
 // providerModelIDCandidates derives candidate provider model ids for a
