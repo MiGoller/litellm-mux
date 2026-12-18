@@ -60,9 +60,15 @@ func Load(path string) ([]ProviderConfig, error) {
 		p.CacheWriteField = expandEnv(p.CacheWriteField)
 		p.ContextField = expandEnv(p.ContextField)
 
-		if p.APIKey == "" && p.APIKeyEnv != "" {
-			p.APIKey = os.Getenv(p.APIKeyEnv)
+	if p.APIKey == "" && p.APIKeyEnv != "" {
+		if envVal := os.Getenv(p.APIKeyEnv); envVal != "" {
+			p.APIKey = envVal
+		} else {
+			// Treat the api_key_env value itself as the literal key so users
+			// can put the key directly under api_key_env as well.
+			p.APIKey = p.APIKeyEnv
 		}
+	}
 		if p.Currency == "" {
 			p.Currency = "USD"
 		}
