@@ -14,8 +14,9 @@ import (
 // /models endpoint, enriched with the pricing and context information
 // this tool cares about. Nil pointers mean the information was not provided.
 type Model struct {
-	ID  string
-	Raw map[string]interface{}
+	ID             string
+	Raw            map[string]interface{}
+	CanonicalName  string // e.g., "deepseek-v4.1-flash-1214" (Requesty aggregator)
 
 	InputCostPerToken      *float64 // per token
 	OutputCostPerToken     *float64 // per token
@@ -78,16 +79,19 @@ func List(modelsURL, apiKey string, opts Options) ([]Model, error) {
 		return nil, err
 	}
 
-	models := make([]Model, 0, len(rawList))
-	for _, raw := range rawList {
-		m := Model{ID: "", Raw: raw}
-		if id, ok := raw["id"].(string); ok {
-			m.ID = id
+		models := make([]Model, 0, len(rawList))
+		for _, raw := range rawList {
+			m := Model{ID: "", Raw: raw}
+			if id, ok := raw["id"].(string); ok {
+				m.ID = id
+			}
+			if cn, ok := raw["model_canonical_name"].(string); ok {
+				m.CanonicalName = cn
+			}
+			m.extractPricing(raw, opts)
+			m.extractContext(raw, opts)
+			models = append(models, m)
 		}
-		m.extractPricing(raw, opts)
-		m.extractContext(raw, opts)
-		models = append(models, m)
-	}
 	return models, nil
 }
 
@@ -270,6 +274,7 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 	if m.InputCostPerToken == nil {
 		m.InputCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.InputField, [][]string{
 			{"pricing", "prompt"}, {"pricing", "input"}, {"metadata", "pricing", "input_tokens"}, {"input_cost_per_token"}, {"input_cost"},
+			{"input_price"},
 		}))
 	}
 	// Novita-style per-million fields (always per-million dollars).
@@ -283,6 +288,7 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 	if m.OutputCostPerToken == nil {
 		m.OutputCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.OutputField, [][]string{
 			{"pricing", "completion"}, {"pricing", "output"}, {"metadata", "pricing", "output_tokens"}, {"output_cost_per_token"}, {"output_cost"},
+			{"output_price"},
 		}))
 	}
 	if m.OutputCostPerToken == nil {
@@ -295,6 +301,7 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 	if m.CacheReadCostPerToken == nil {
 		m.CacheReadCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.CacheReadField, [][]string{
 			{"metadata", "pricing", "cache_read_tokens"}, {"cache_read_input_token_cost"}, {"cache_read_input_cost_per_token"}, {"pricing", "cache_read"}, {"pricing", "input_cache_read"},
+			{"cached_price"},
 		}))
 	}
 	if m.CacheReadCostPerToken == nil {

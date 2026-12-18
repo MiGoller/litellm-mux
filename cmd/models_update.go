@@ -341,10 +341,14 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 	}
 
 	// Index provider models by id for lookup.
-	provByID := make(map[string]provider.Model, len(provModels))
+	// Also index by canonical name (e.g., Requesty aggregator models).
+	provByID := make(map[string]provider.Model, len(provModels)*2)
 	for _, m := range provModels {
 		if m.ID != "" {
 			provByID[m.ID] = m
+		}
+		if m.CanonicalName != "" {
+			provByID[m.CanonicalName] = m
 		}
 	}
 
@@ -621,6 +625,7 @@ func formatInt(v interface{}) string {
 //  3. litellm_params.model with the prefix stripped
 //  4. litellm_params.model with the provider name stripped
 //  5. the model name as-is
+//  6. canonical name (last path segment before @, for aggregators like Requesty)
 func providerModelIDCandidates(m models.ModelData, prefix, providerName string) []string {
 	var ids []string
 	add := func(s string) {
@@ -650,7 +655,36 @@ func providerModelIDCandidates(m models.ModelData, prefix, providerName string) 
 		}
 	}
 	add(name)
+
+	// Canonical name: last path segment before any @ suffix.
+	// e.g., "requesty/deepseek/deepseek-v4.1-flash-1214@eu" -> "deepseek-v4.1-flash-1214"
+	canonical := extractCanonicalName(name)
+	if canonical != "" {
+		add(canonical)
+	}
+	if v, ok := m.LitellmParams["model"].(string); ok && v != "" {
+		canonical = extractCanonicalName(v)
+		if canonical != "" {
+			add(canonical)
+		}
+	}
+
 	return ids
+}
+
+// extractCanonicalName extracts the base model name from a qualified name.
+// Handles: "prefix/provider/model@suffix" -> "model"
+func extractCanonicalName(s string) string {
+	// Remove any @suffix
+	if idx := strings.Index(s, "@"); idx >= 0 {
+		s = s[:idx]
+	}
+	// Take the last path segment
+	parts := strings.Split(s, "/")
+	if len(parts) > 0 {
+		return parts[len(parts)-1]
+	}
+	return ""
 }
 
 // selectProviderModels returns LiteLLM models that belong to the provider.
