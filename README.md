@@ -8,6 +8,8 @@ A Go-based CLI and proxy tool for managing models on [LiteLLM](https://docs.lite
 
 - **List models** (`models ls`) with selectable columns: provider, provider model string, LiteLLM model ID, tags, guardrails, status, max tokens, **max input**, **max output**, **TPM**, **RPM**, input/output costs, cache read/write costs, mode, API base, and credential
 - **Check models** (`models check`) to verify models are configured and reachable, optionally sending a minimal completion request (`--online`) and auto-tagging/disabling unreachable models (`--tag-on-failure`)
+- **JSON output** (`--output json`) for `models update` and `models check` with structured results for all providers
+- **Webhook notifications** (`--webhook-url` or config file) to send update/check results to external endpoints (n8n, Discord, Mattermost, etc.) with HMAC signing and retry logic
 - **Filtering** with reusable regex filters, optionally scoped to any column (e.g. `provider:deepinfra`, `status:active`), including negation (`provider:!gemini`)
 - **Delete models** (`models rm`) by exact name/ID or by filter, with dry-run and confirmation prompt
 - **Copy / multiplex models** (`models copy`) to another provider or credential, optionally fanning out across all other credentials of the target provider
@@ -213,6 +215,59 @@ litellm-mux models update --config providers.yaml --dry-run
 litellm-mux models update --config providers.yaml -y
 ```
 
+#### JSON output and webhook notifications
+
+`models update` supports structured JSON output and webhook delivery:
+
+```bash
+# JSON output (machine-readable)
+litellm-mux models update --config providers.yaml --output json
+
+# Send results to webhook (overrides config file)
+litellm-mux models update --config providers.yaml --webhook-url https://n8n.example/webhook/litellm-mux
+```
+
+The JSON payload includes per-provider summaries and detailed changes:
+```json
+{
+  "version": "0.5.1",
+  "timestamp": "2026-12-18T13:33:32Z",
+  "summary": { "added": 0, "removed": 0, "changed": 3, "unchanged": 0 },
+  "providers": [
+    {
+      "name": "openrouter",
+      "summary": { "added": 0, "removed": 0, "changed": 3, "unchanged": 0 },
+      "changes": [
+        {
+          "model": "openrouter/meta/muse-ember-1.1",
+          "action": "changed",
+          "fields": { "max output": { "old": "unset", "new": "943718 tokens" } }
+        }
+      ]
+    }
+  ]
+}
+```
+
+Webhook configuration in `providers.yaml` (optional):
+```yaml
+webhook:
+  url: "https://n8n.example/webhook/litellm-mux"
+  secret: "hmac-secret"          # for X-Signature header (HMAC-SHA256)
+  headers:
+    X-Custom: "value"
+  retry:
+    max_attempts: 3
+    backoff_seconds: 5
+  timeout_seconds: 10
+```
+
+Webhook delivery includes:
+- `Content-Type: application/json`
+- `X-Litellm-Mux-Version` header
+- `X-Signature: sha256=<hmac>` when `secret` is configured
+- Exponential backoff retry on non-2xx responses
+
 Supported fields per provider entry: `name`, `api_key` (literal, not
 recommended), `api_key_env` (env var name holding the key), `models_url`,
 `prefix`, `provider` (`custom_llm_provider` match), `api_base` (optional exact
@@ -262,11 +317,37 @@ litellm-mux models check --online --tag-on-failure --tag-name unreachable --tag-
 # Check online without blocking anything, only tagging
 litellm-mux models check --online --tag-on-failure --no-block
 
-# Machine-readable output
+# Machine-readable output (deprecated, use --output json)
 litellm-mux models check --json --online
+
+# JSON output (recommended)
+litellm-mux models check --output json
+
+# Send results to webhook
+litellm-mux models check --output json --webhook-url https://n8n.example/webhook/litellm-mux
 ```
 
-Flags for `models check`: `--online`, `--timeout` (default 15s), `--tag-on-failure`, `--tag-name` (default `unreachable`), `--tag-name-not-found` (default `not found`), `--block-on` (default `not_found`), `--no-block`, `-v/--verbose`, `--json`.
+The JSON output includes a summary and per-model results:
+```json
+{
+  "version": "0.5.1",
+  "timestamp": "2026-12-18T13:34:19Z",
+  "mode": "configured",
+  "summary": { "total": 104, "reachable": 104, "unreachable": 0 },
+  "results": [
+    {
+      "model_name": "gpt-oss-20b-ovhcloud",
+      "model_id": "acb6ec9b-896e-46be-b588-6a5e0fa41261",
+      "provider": "ovhcloud",
+      "credential": "OVHcloud",
+      "reachable": true,
+      "disabled": false
+    }
+  ]
+}
+```
+
+Flags for `models check`: `--online`, `--timeout` (default 15s), `--tag-on-failure`, `--tag-name` (default `unreachable`), `--tag-name-not-found` (default `not found`), `--block-on` (default `not_found`), `--no-block`, `-v/--verbose`, `--json` (deprecated), `--output` (`text` or `json`), `--webhook-url`.
 
 ### Copy / multiplex models
 

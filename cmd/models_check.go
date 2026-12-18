@@ -10,6 +10,9 @@ import (
 
 	"github.com/MiGoller/litellm-mux/internal/client"
 	"github.com/MiGoller/litellm-mux/internal/models"
+	"github.com/MiGoller/litellm-mux/internal/output"
+	"github.com/MiGoller/litellm-mux/internal/providerconfig"
+	"github.com/MiGoller/litellm-mux/internal/webhook"
 	"github.com/spf13/cobra"
 )
 
@@ -23,6 +26,8 @@ var (
 	flagTagNameNotFound     string
 	flagBlockOn             string
 	flagNoBlock             bool
+	flagCheckOutput         string
+	flagCheckWebhookURL     string
 )
 
 type checkResult struct {
@@ -203,48 +208,100 @@ Examples:
 			})
 		}
 
+		// Determine output format (--json is deprecated, use --output json)
+		outputFormat := flagCheckOutput
 		if flagCheckJSON {
-			out, err := json.MarshalIndent(results, "", "  ")
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error marshaling JSON: %v\n", err)
-				os.Exit(1)
-			}
-			fmt.Println(string(out))
-			return
+			outputFormat = "json"
 		}
 
+		formatter := output.NewFormatter(output.OutputFormat(outputFormat), rootCmd.Version)
+		
 		mode := "configured"
 		if flagCheckOnline {
 			mode = "online"
 		}
-		fmt.Printf(" %s Checked %d model(s) on %s (%s):\n", colorCyan("📋"), len(results), cfg.LiteLLMURL, mode)
-		fmt.Println(strings.Repeat("-", 86))
-
-		for _, r := range results {
-			icon, statusColor := statusIconAndColor(r)
-			status := "OK"
-			if !r.Reachable {
-				status = "UNREACHABLE"
+		
+		// Convert checkResult to output format
+		checkResults := make([]output.CheckResult, len(results))
+		for i, r := range results {
+			checkResults[i] = output.CheckResult{
+				ModelName:  r.ModelName,
+				ModelID:    r.ModelID,
+				Provider:   r.Provider,
+				Credential: r.Credential,
+				Reachable:  r.Reachable,
+				Disabled:   r.Disabled,
+				DurationMs: r.DurationMs,
+				Action:     r.Action,
+				Reason:     r.Reason,
 			}
-			durationStr := "-"
-			if flagCheckOnline && r.DurationMs > 0 {
-				durationStr = fmt.Sprintf("%dms", r.DurationMs)
-			}
-			actionStr := "-"
-			if r.Action != "" {
-				actionStr = r.Action
-			}
-			shortReason := reasonSummary(r.Reason)
-			fmt.Printf("  %s %-26s | %-14s | %-16s | %-10s | %-8s | %-12s | %s\n",
-				icon, r.ModelName, r.Provider, r.Credential, color(status, statusColor), durationStr, actionStr, shortReason)
 		}
-		fmt.Println(strings.Repeat("-", 86))
+		
+		checkOutput := output.CheckOutput{
+			Version:   rootCmd.Version,
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
+			Mode:      mode,
+			Summary: output.CheckSummary{
+				Total:       len(results),
+				Reachable:   countReachable(results),
+				Unreachable: countUnreachable(results),
+			},
+			Results: checkResults,
+		}
 
-		if !allReachable {
-			fmt.Printf(" %s Warning: %d model(s) are not reachable.\n", colorRed("⚠️"), countUnreachable(results))
+		outputStr, err := formatter.FormatCheckOutput(&checkOutput)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error formatting output: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf(" %s All models are reachable.\n", colorGreen("✅"))
+
+		if outputFormat == "json" {
+			fmt.Println(outputStr)
+		} else {
+			// For text output, use the existing pretty format
+			fmt.Printf(" %s Checked %d model(s) on %s (%s):\n", colorCyan("📋"), len(results), cfg.LiteLLMURL, mode)
+			fmt.Println(strings.Repeat("-", 86))
+
+			for _, r := range results {
+				icon, statusColor := statusIconAndColor(r)
+				status := "OK"
+				if !r.Reachable {
+					status = "UNREACHABLE"
+				}
+				durationStr := "-"
+				if flagCheckOnline && r.DurationMs > 0 {
+					durationStr = fmt.Sprintf("%dms", r.DurationMs)
+				}
+				actionStr := "-"
+				if r.Action != "" {
+					actionStr = r.Action
+				}
+				shortReason := reasonSummary(r.Reason)
+				fmt.Printf("  %s %-26s | %-14s | %-16s | %-10s | %-8s | %-12s | %s\n",
+					icon, r.ModelName, r.Provider, r.Credential, color(status, statusColor), durationStr, actionStr, shortReason)
+			}
+			fmt.Println(strings.Repeat("-", 86))
+
+			if !allReachable {
+				fmt.Printf(" %s Warning: %d model(s) are not reachable.\n", colorRed("⚠️"), countUnreachable(results))
+				os.Exit(1)
+			}
+			fmt.Printf(" %s All models are reachable.\n", colorGreen("✅"))
+		}
+
+		// Send webhook if URL provided
+		if flagCheckWebhookURL != "" {
+			webhookConfig := &providerconfig.WebhookConfig{
+				URL: flagCheckWebhookURL,
+			}
+			sender := webhook.NewSender(webhookConfig)
+			if sender != nil {
+				payload, _ := json.Marshal(checkOutput)
+				if err := sender.Send(payload); err != nil {
+					fmt.Fprintf(os.Stderr, "Webhook delivery failed: %v\n", err)
+				}
+			}
+		}
 	},
 }
 
@@ -433,6 +490,16 @@ func countUnreachable(results []checkResult) int {
 	return n
 }
 
+func countReachable(results []checkResult) int {
+	n := 0
+	for _, r := range results {
+		if r.Reachable {
+			n++
+		}
+	}
+	return n
+}
+
 func reasonSummary(reason string) string {
 	lower := strings.ToLower(reason)
 	if strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "client.timeout exceeded") {
@@ -477,7 +544,7 @@ func colorGreen(s string) string { return color(s, "green") }
 func colorCyan(s string) string  { return color(s, "cyan") }
 
 func init() {
-	checkCmd.Flags().BoolVar(&flagCheckJSON, "json", false, "Output results as JSON")
+	checkCmd.Flags().BoolVar(&flagCheckJSON, "json", false, "Output results as JSON (deprecated, use --output json)")
 	checkCmd.Flags().BoolVar(&flagCheckOnline, "online", false, "Send a minimal completion request to each non-disabled model to verify end-to-end reachability")
 	checkCmd.Flags().BoolVarP(&flagCheckVerbose, "verbose", "v", false, "Verbose output: show which model is currently being checked online")
 	checkCmd.Flags().IntVar(&flagCheckTimeout, "timeout", 15, "Timeout in seconds for the online check (only used with --online)")
@@ -486,5 +553,7 @@ func init() {
 	checkCmd.Flags().StringVar(&flagTagNameNotFound, "tag-name-not-found", "not found", "Tag name to apply to models that no longer exist (only used with --tag-on-failure)")
 	checkCmd.Flags().StringVar(&flagBlockOn, "block-on", "not_found", "Comma-separated list of error reasons that should trigger blocking (e.g. not_found,timeout,unauthorized,server_error).")
 	checkCmd.Flags().BoolVar(&flagNoBlock, "no-block", false, "Never block models, only tag them (overrides --block-on)")
+	checkCmd.Flags().StringVar(&flagCheckOutput, "output", "text", "Output format: text (default) or json")
+	checkCmd.Flags().StringVar(&flagCheckWebhookURL, "webhook-url", "", "Webhook URL to send check results")
 // modelsCmd.AddCommand(checkCmd) // Removed duplicate registration
 }

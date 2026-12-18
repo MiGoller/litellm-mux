@@ -27,7 +27,7 @@ providers:
 	}
 	t.Setenv("TEST_LITELLM_MUX_KEY", "expanded-key")
 
-	providers, err := Load(path)
+	providers, _, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}

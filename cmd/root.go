@@ -11,7 +11,7 @@ import (
 var (
 	flagURL       string
 	flagMasterKey string
-	version       = "0.4.0"
+	version       = "0.5.1"
 	commit        = "none"
 	date          = "unknown"
 )
@@ -25,8 +25,9 @@ var versionCmd = &cobra.Command{
 }
 
 var rootCmd = &cobra.Command{
-	Use:   "litellm-mux",
-	Short: "LiteLLM Mux CLI and Proxy Tool",
+	Use:     "litellm-mux",
+	Short:   "LiteLLM Mux CLI and Proxy Tool",
+	Version: version,
 }
 
 func Execute() {

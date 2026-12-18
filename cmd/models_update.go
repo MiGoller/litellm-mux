@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -10,8 +11,10 @@ import (
 	"github.com/MiGoller/litellm-mux/internal/client"
 	"github.com/MiGoller/litellm-mux/internal/filter"
 	"github.com/MiGoller/litellm-mux/internal/models"
+	"github.com/MiGoller/litellm-mux/internal/output"
 	"github.com/MiGoller/litellm-mux/internal/provider"
 	"github.com/MiGoller/litellm-mux/internal/providerconfig"
+	"github.com/MiGoller/litellm-mux/internal/webhook"
 	"github.com/spf13/cobra"
 )
 
@@ -32,6 +35,8 @@ var (
 	flagUpdateYes             bool
 	flagUpdateConfig          string
 	flagUpdateForce           bool
+	flagUpdateOutput          string
+	flagUpdateWebhookURL      string
 )
 
 var updateModelsCmd = &cobra.Command{
@@ -142,6 +147,8 @@ func init() {
 	updateModelsCmd.Flags().BoolVarP(&flagUpdateDryRun, "dry-run", "n", false, "Show the plan without making changes")
 	updateModelsCmd.Flags().BoolVarP(&flagUpdateYes, "yes", "y", false, "Skip confirmation prompt")
 	updateModelsCmd.Flags().BoolVar(&flagUpdateForce, "force", false, "Apply updates even if values are already identical (skip change detection)")
+	updateModelsCmd.Flags().StringVar(&flagUpdateOutput, "output", "text", "Output format: text (default) or json")
+	updateModelsCmd.Flags().StringVar(&flagUpdateWebhookURL, "webhook-url", "", "Webhook URL to send update results (overrides config file)")
 
 	modelsCmd.AddCommand(updateModelsCmd)
 }
@@ -261,14 +268,45 @@ func runUpdateSingle(apiClient *client.Client, pricePer1M bool, dryRun, yes bool
 		ContextField:    flagUpdateContextField,
 	}
 
-	_, _, err := processProvider(apiClient, pc, pricePer1M, dryRun, yes, flagUpdateForce, args)
-	return err
+	formatter := output.NewFormatter(output.OutputFormat(flagUpdateOutput), rootCmd.Version)
+	
+	_, _, providerResult, err := processProvider(apiClient, pc, pricePer1M, dryRun, yes, flagUpdateForce, args)
+	if err != nil {
+		return err
+	}
+
+	// Build and output the result
+	result := output.BuildUpdateResult(rootCmd.Version, []output.ProviderUpdateResult{providerResult})
+	outputStr, err := formatter.FormatUpdateResult(result)
+	if err != nil {
+		return fmt.Errorf("failed to format output: %w", err)
+	}
+
+	if flagUpdateOutput == "json" {
+		fmt.Println(outputStr)
+	}
+
+	// Send webhook if URL provided
+	if flagUpdateWebhookURL != "" {
+		webhookConfig := &providerconfig.WebhookConfig{
+			URL: flagUpdateWebhookURL,
+		}
+		sender := webhook.NewSender(webhookConfig)
+		if sender != nil {
+			payload, _ := json.Marshal(result)
+			if err := sender.Send(payload); err != nil {
+				fmt.Fprintf(os.Stderr, "Webhook delivery failed: %v\n", err)
+			}
+		}
+	}
+
+	return nil
 }
 
 // runUpdateMulti loads providers from a YAML config and processes each one.
 // priceUnitOverride, when non-empty, overrides each provider's price_unit.
 func runUpdateMulti(apiClient *client.Client, priceUnitOverride string, dryRun, yes bool, args []string, configPath string) error {
-	providers, err := providerconfig.Load(configPath)
+	providers, webhookConfig, err := providerconfig.Load(configPath)
 	if err != nil {
 		return err
 	}
@@ -277,6 +315,14 @@ func runUpdateMulti(apiClient *client.Client, priceUnitOverride string, dryRun, 
 		return nil
 	}
 
+	// Override webhook URL from CLI flag if provided
+	if flagUpdateWebhookURL != "" && webhookConfig != nil {
+		webhookConfig.URL = flagUpdateWebhookURL
+	}
+
+	formatter := output.NewFormatter(output.OutputFormat(flagUpdateOutput), rootCmd.Version)
+	
+	var providerResults []output.ProviderUpdateResult
 	totalApplied := 0
 	totalPlans := 0
 	for _, pc := range providers {
@@ -288,29 +334,97 @@ func runUpdateMulti(apiClient *client.Client, priceUnitOverride string, dryRun, 
 		if priceUnitOverride != "" {
 			priceUnit = priceUnitOverride
 		}
-		applied, plans, err := processProvider(apiClient, pc, priceUnit == "1m", dryRun, yes, flagUpdateForce, args)
+		applied, plans, providerResult, err := processProvider(apiClient, pc, priceUnit == "1m", dryRun, yes, flagUpdateForce, args)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error processing provider %s: %v\n", pc.Name, err)
 			continue
 		}
 		totalApplied += applied
 		totalPlans += plans
+		providerResults = append(providerResults, providerResult)
 	}
+
+	// Build and output the result
+	result := output.BuildUpdateResult(rootCmd.Version, providerResults)
+	outputStr, err := formatter.FormatUpdateResult(result)
+	if err != nil {
+		return fmt.Errorf("failed to format output: %w", err)
+	}
+
+	if flagUpdateOutput == "json" {
+		fmt.Println(outputStr)
+	}
+
+	// Send webhook if configured
+	if webhookConfig != nil && webhookConfig.URL != "" {
+		sender := webhook.NewSender(webhookConfig)
+		if sender != nil {
+			payload, _ := json.Marshal(result)
+			if err := sender.Send(payload); err != nil {
+				fmt.Fprintf(os.Stderr, "Webhook delivery failed: %v\n", err)
+			}
+		}
+	}
+
 	fmt.Printf("\n=== Summary: %d of %d update(s) applied across all providers ===\n", totalApplied, totalPlans)
 	return nil
 }
 
+// convertPlans converts internal updatePlan slice to output.UpdatePlan slice.
+func convertPlans(plans []updatePlan) []output.UpdatePlan {
+	result := make([]output.UpdatePlan, len(plans))
+	for i, p := range plans {
+		result[i] = output.UpdatePlan{
+			ModelName: p.ModelName,
+			ModelID:   p.ModelID,
+			Payload:   p.Payload,
+			Changes:   p.Changes,
+			Matched:   p.Matched,
+			Tried:     p.Tried,
+			Provider: output.ProviderModel{
+				ID:                     p.Provider.ID,
+				CanonicalName:          p.Provider.CanonicalName,
+				InputCostPerToken:      p.Provider.InputCostPerToken,
+				OutputCostPerToken:     p.Provider.OutputCostPerToken,
+				CacheReadCostPerToken:  p.Provider.CacheReadCostPerToken,
+				CacheWriteCostPerToken: p.Provider.CacheWriteCostPerToken,
+				ContextWindow:          p.Provider.ContextWindow,
+				MaxOutputTokens:        p.Provider.MaxOutputTokens,
+			},
+		}
+	}
+	return result
+}
+
+// convertProvModels converts provider.Model map to output.ProviderModel map.
+func convertProvModels(provByID map[string]provider.Model) map[string]output.ProviderModel {
+	result := make(map[string]output.ProviderModel, len(provByID))
+	for k, v := range provByID {
+		result[k] = output.ProviderModel{
+			ID:                     v.ID,
+			CanonicalName:          v.CanonicalName,
+			InputCostPerToken:      v.InputCostPerToken,
+			OutputCostPerToken:     v.OutputCostPerToken,
+			CacheReadCostPerToken:  v.CacheReadCostPerToken,
+			CacheWriteCostPerToken: v.CacheWriteCostPerToken,
+			ContextWindow:          v.ContextWindow,
+			MaxOutputTokens:        v.MaxOutputTokens,
+		}
+	}
+	return result
+}
+
 // processProvider executes the fetch / match / plan / apply flow for one
-// provider. It returns (applied, planned, error).
-func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig, pricePer1M bool, dryRun, yes, force bool, args []string) (int, int, error) {
+// provider. It returns (applied, planned, providerResult, error).
+func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig, pricePer1M bool, dryRun, yes, force bool, args []string) (int, int, output.ProviderUpdateResult, error) {
 	if pc.APIKey == "" {
-		return 0, 0, fmt.Errorf("api_key is required for provider %s", pc.Name)
+		return 0, 0, output.ProviderUpdateResult{}, fmt.Errorf("api_key is required for provider %s", pc.Name)
 	}
 	if pc.ModelsURL == "" {
-		return 0, 0, fmt.Errorf("models_url is required for provider %s", pc.Name)
+		return 0, 0, output.ProviderUpdateResult{}, fmt.Errorf("models_url is required for provider %s", pc.Name)
 	}
 	if pc.Prefix == "" && pc.Provider == "" && len(flagModelsFilters) == 0 && len(args) == 0 {
-		return 0, 0, fmt.Errorf("provide at least one selector (--prefix, --provider, -f filter, or model names) for provider %s", pc.Name)
+		return 0, 0, output.ProviderUpdateResult{}, fmt.Errorf("provide at least one selector (--prefix, --provider, -f filter, or model names) for provider %s", pc.Name)
 	}
 
 	currency := pc.Currency
@@ -333,11 +447,11 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 		PriceUnit:       priceUnit,
 	})
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to fetch provider models: %w", err)
+		return 0, 0, output.ProviderUpdateResult{}, fmt.Errorf("failed to fetch provider models: %w", err)
 	}
 	if len(provModels) == 0 {
 		fmt.Println("No models returned by provider.")
-		return 0, 0, nil
+		return 0, 0, output.ProviderUpdateResult{}, nil
 	}
 
 	// Index provider models by id for lookup.
@@ -361,7 +475,7 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 	selected := selectProviderModels(resp, pc.Prefix, pc.Provider, pc.APIBase, args)
 	if len(selected) == 0 {
 		fmt.Println("No matching LiteLLM models found for this provider.")
-		return 0, 0, nil
+		return 0, 0, output.ProviderUpdateResult{}, nil
 	}
 
 	// 4. Build update plans: match LiteLLM model to provider model by model id.
@@ -500,7 +614,8 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 
 	if dryRun {
 		fmt.Println("[Dry-Run] Nothing was changed.")
-		return 0, len(plans), nil
+		providerResult := output.BuildProviderUpdateResult(pc.Name, convertPlans(plans), convertProvModels(provByID), true)
+		return 0, len(plans), providerResult, nil
 	}
 
 	if !yes {
@@ -510,7 +625,8 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 		input = strings.TrimSpace(strings.ToLower(input))
 		if input != "y" && input != "yes" {
 			fmt.Println("Aborted.")
-			return 0, len(plans), nil
+			providerResult := output.BuildProviderUpdateResult(pc.Name, convertPlans(plans), convertProvModels(provByID), false)
+			return 0, len(plans), providerResult, nil
 		}
 	}
 
@@ -529,7 +645,8 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 		}
 	}
 	fmt.Printf("Applied %d of %d update(s).\n", applied, len(plans))
-	return applied, len(plans), nil
+	providerResult := output.BuildProviderUpdateResult(pc.Name, convertPlans(plans), convertProvModels(provByID), false)
+	return applied, len(plans), providerResult, nil
 }
 
 // formatCostPer1M renders a per-token cost as a dollar amount per 1M tokens.

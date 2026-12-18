@@ -27,22 +27,38 @@ type ProviderConfig struct {
 	ContextField    string `yaml:"context_field"`
 }
 
+// WebhookConfig describes the webhook configuration for update notifications.
+type WebhookConfig struct {
+	URL            string            `yaml:"url"`
+	Secret         string            `yaml:"secret"`
+	Headers        map[string]string `yaml:"headers"`
+	Retry          WebhookRetry      `yaml:"retry"`
+	TimeoutSeconds int               `yaml:"timeout_seconds"`
+}
+
+// WebhookRetry describes retry behavior for webhook delivery.
+type WebhookRetry struct {
+	MaxAttempts     int `yaml:"max_attempts"`
+	BackoffSeconds  int `yaml:"backoff_seconds"`
+}
+
 // Config is the top-level structure of the providers configuration file.
 type Config struct {
 	Providers []ProviderConfig `yaml:"providers"`
+	Webhook   *WebhookConfig   `yaml:"webhook"`
 }
 
 // Load reads a YAML configuration file, expands environment variable
-// references (${VAR}) in all string fields, and returns the provider list.
-func Load(path string) ([]ProviderConfig, error) {
+// references (${VAR}) in all string fields, and returns the provider list and webhook config.
+func Load(path string) ([]ProviderConfig, *WebhookConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read config %s: %w", path, err)
+		return nil, nil, fmt.Errorf("failed to read config %s: %w", path, err)
 	}
 
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse config %s: %w", path, err)
+		return nil, nil, fmt.Errorf("failed to parse config %s: %w", path, err)
 	}
 
 	for i := range cfg.Providers {
@@ -77,7 +93,24 @@ func Load(path string) ([]ProviderConfig, error) {
 		}
 	}
 
-	return cfg.Providers, nil
+	if cfg.Webhook != nil {
+		cfg.Webhook.URL = expandEnv(cfg.Webhook.URL)
+		cfg.Webhook.Secret = expandEnv(cfg.Webhook.Secret)
+		for k, v := range cfg.Webhook.Headers {
+			cfg.Webhook.Headers[k] = expandEnv(v)
+		}
+		if cfg.Webhook.Retry.MaxAttempts == 0 {
+			cfg.Webhook.Retry.MaxAttempts = 3
+		}
+		if cfg.Webhook.Retry.BackoffSeconds == 0 {
+			cfg.Webhook.Retry.BackoffSeconds = 5
+		}
+		if cfg.Webhook.TimeoutSeconds == 0 {
+			cfg.Webhook.TimeoutSeconds = 10
+		}
+	}
+
+	return cfg.Providers, cfg.Webhook, nil
 }
 
 func expandEnv(s string) string {
