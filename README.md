@@ -143,6 +143,10 @@ litellm-mux models update --prefix novita --provider openai \
     --api-key "$NOVITA_KEY" \
     --models-url https://api.novita.ai/v1/models \
     --price-unit 1m
+
+# Multiple providers via config file (api_key_env reads from environment)
+litellm-mux models update --config providers.yaml --dry-run
+litellm-mux models update --config providers.yaml -y
 ```
 
 How it works:
@@ -172,6 +176,51 @@ How it works:
    via `/model/update`.
 5. Use `--dry-run` to inspect the plan, `--yes` to skip the confirmation
    prompt.
+
+#### Multiple providers via config file (`--config`)
+
+Instead of repeating flags per provider, you can list all providers in a YAML
+config file and process them in one invocation:
+
+```yaml
+providers:
+  - name: lyceum
+    api_key_env: LYCEUM_KEY
+    models_url: https://api.lyceum.ai/v1/models
+    prefix: lyceum
+    provider: openai
+    currency: USD
+    price_unit: token
+  - name: deepinfra
+    api_key_env: DEEPINFRA_KEY
+    models_url: https://api.deepinfra.com/v1/models
+    prefix: deepinfra
+    provider: openai
+    currency: USD
+    price_unit: 1m
+  - name: novita
+    api_key: sk-novita-...
+    models_url: https://api.novita.ai/v1/models
+    prefix: novita
+    provider: openai
+    currency: USD
+```
+
+```bash
+# Dry-run across all configured providers
+litellm-mux models update --config providers.yaml --dry-run
+
+# Apply all updates
+litellm-mux models update --config providers.yaml -y
+```
+
+Supported fields per provider entry: `name`, `api_key` (literal, not
+recommended), `api_key_env` (env var name holding the key), `models_url`,
+`prefix`, `provider` (`custom_llm_provider` match), `api_base` (derived from
+`models_url` if omitted), `currency` (default `USD`), `price_unit` (`token` or
+`1m`, default `token`), `input_field`, `output_field`, `cache_read_field`,
+`cache_write_field`, `context_field`. Environment variable placeholders
+`${VAR}` are expanded in every string field.
 
 ### Configure model parameters
 

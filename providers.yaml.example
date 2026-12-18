@@ -1,0 +1,29 @@
+# Example provider configuration for `litellm-mux models update --config`.
+# Copy to providers.yaml and fill in real values.
+# Environment variables are expanded via ${VAR} in every string field.
+# Use api_key_env instead of api_key to avoid committing secrets.
+
+providers:
+  - name: lyceum
+    api_key_env: LYCEUM_KEY
+    models_url: https://api.lyceum.ai/v1/models
+    prefix: lyceum
+    provider: openai
+    currency: USD
+    price_unit: token
+
+  - name: deepinfra
+    api_key_env: DEEPINFRA_KEY
+    models_url: https://api.deepinfra.com/v1/models
+    prefix: deepinfra
+    provider: openai
+    currency: USD
+    price_unit: token
+
+  - name: novita
+    api_key_env: NOVITA_KEY
+    models_url: https://api.novita.ai/v1/models
+    prefix: novita
+    provider: openai
+    currency: USD
+    price_unit: 1m

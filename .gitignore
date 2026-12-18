@@ -11,6 +11,9 @@ dist/
 *.pem
 credentials/
 secrets/
+# Provider config with potential secrets
+providers.yaml
+providers-*.yaml
 
 # Go workspace and cache
 vendor/

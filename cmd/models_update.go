@@ -11,6 +11,7 @@ import (
 	"github.com/MiGoller/litellm-mux/internal/filter"
 	"github.com/MiGoller/litellm-mux/internal/models"
 	"github.com/MiGoller/litellm-mux/internal/provider"
+	"github.com/MiGoller/litellm-mux/internal/providerconfig"
 	"github.com/spf13/cobra"
 )
 
@@ -29,14 +30,24 @@ var (
 	flagUpdateContextField    string
 	flagUpdateDryRun          bool
 	flagUpdateYes             bool
+	flagUpdateConfig          string
 )
 
 var updateModelsCmd = &cobra.Command{
 	Use:   "update",
-	Short: "Sync model prices and context from a provider into LiteLLM",
-	Long: `Fetch the model list from an OpenAI-compatible provider (API key +
-Models-URL), extract pricing and context information, and sync it into the
-matching LiteLLM models (/model/update).
+	Short: "Sync model prices and context from provider(s) into LiteLLM",
+	Long: `Fetch the model list from one or more OpenAI-compatible providers,
+extract pricing and context information, and sync it into the matching
+LiteLLM models (/model/update).
+
+Single provider (via flags):
+  litellm-mux models update --prefix lyceum --provider openai \
+      --api-key \$LYCEUM_KEY --models-url https://api.lyceum.ai/v1/models
+
+Multiple providers (via config file):
+  litellm-mux models update --config providers.yaml --dry-run
+
+See "CONFIG FILE" below for the config file format.
 
 For providers you had to add as OpenAI-compatible (e.g. Lyceum, Requesty,
 DeepInfra, Novita), LiteLLM models usually carry a name prefix, e.g.
@@ -56,224 +67,62 @@ one selector is required.
 Prices are expected per token from the provider; use --price-unit 1m if the
 provider lists prices per 1M tokens.
 
+CONFIG FILE
+The --config flag points to a YAML file with a list of providers. Each entry
+supports: name, api_key (or api_key_env), models_url, prefix, provider,
+api_base, currency, price_unit (token|1m), input_field, output_field,
+cache_read_field, cache_write_field, context_field.
+
+Example providers.yaml:
+  providers:
+    - name: lyceum
+      api_key_env: LYCEUM_KEY
+      models_url: https://api.lyceum.ai/v1/models
+      prefix: lyceum
+      provider: openai
+      currency: USD
+      price_unit: token
+    - name: deepinfra
+      api_key: sk-deepinfra-...
+      models_url: https://api.deepinfra.com/v1/models
+      prefix: deepinfra
+      provider: openai
+      currency: USD
+      price_unit: 1m
+
 Examples:
   litellm-mux models update --prefix lyceum --provider openai \
-      --api-key \$LYCEUM_KEY --models-url https://api.lyceum.ai/v1/models
+      --api-key \$LYCEUM_KEY --models-url https://api.lyceum.ai/v1/models --dry-run
   litellm-mux models -f "provider:openai" update --prefix deepinfra \
       --api-key \$DEEPINFRA_KEY --models-url https://api.deepinfra.com/v1/models --dry-run
   litellm-mux models update --prefix novita --api-key \$NOVITA_KEY \
       --models-url https://api.novita.ai/v1/models --price-unit 1m -y`,
 	Run: func(cmd *cobra.Command, args []string) {
-		if flagUpdateAPIKey == "" {
-			fmt.Fprintln(os.Stderr, "Error: --api-key is required")
-			os.Exit(1)
-		}
-		if flagUpdateModelsURL == "" {
-			fmt.Fprintln(os.Stderr, "Error: --models-url is required")
-			os.Exit(1)
-		}
-		if flagUpdatePrefix == "" && flagUpdateProvider == "" && len(flagModelsFilters) == 0 && len(args) == 0 {
-			fmt.Fprintln(os.Stderr, "Error: provide at least one selector (--prefix, --provider, -f filter, or model names)")
-			os.Exit(1)
-		}
-
-		pricePer1M := flagUpdatePriceUnit == "1m"
-
 		cfg := GetConfig()
 		apiClient := client.NewClient(cfg.LiteLLMURL, cfg.MasterKey)
 
-		// 1. Fetch provider models
-		provModels, err := provider.List(flagUpdateModelsURL, flagUpdateAPIKey, provider.Options{
-			InputField:      flagUpdateInputField,
-			OutputField:     flagUpdateOutputField,
-			CacheReadField:  flagUpdateCacheReadField,
-			CacheWriteField: flagUpdateCacheWriteField,
-			ContextField:    flagUpdateContextField,
-			Currency:        flagUpdateCurrency,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error fetching provider models: %v\n", err)
+		globalPricePer1M := flagUpdatePriceUnit == "1m"
+
+		if flagUpdateConfig != "" {
+			if err := runUpdateMulti(apiClient, globalPricePer1M, flagUpdateDryRun, flagUpdateYes, args, flagUpdateConfig); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
+
+		if err := runUpdateSingle(apiClient, globalPricePer1M, flagUpdateDryRun, flagUpdateYes, args); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		if len(provModels) == 0 {
-			fmt.Println("No models returned by provider.")
-			return
-		}
-
-		// Index provider models by id for lookup.
-		provByID := make(map[string]provider.Model, len(provModels))
-		for _, m := range provModels {
-			if m.ID != "" {
-				provByID[m.ID] = m
-			}
-		}
-
-		// 2. Fetch LiteLLM models
-		resp := fetchModels(apiClient)
-
-		// 3. Select the LiteLLM models belonging to this provider.
-		selected := selectProviderModels(resp, flagUpdatePrefix, flagUpdateProvider, flagUpdateAPIBase, args)
-		if len(selected) == 0 {
-			fmt.Println("No matching LiteLLM models found for this provider.")
-			return
-		}
-
-		// 4. Build update plans: match LiteLLM model to provider model by model id.
-		type plan struct {
-			ModelName string
-			ModelID   string
-			Payload   map[string]interface{}
-			Changes   []string
-			Matched   bool
-			Provider  provider.Model
-		}
-
-		var plans []plan
-		for _, m := range selected {
-			modelID, _ := m.ModelInfo["id"].(string)
-			if modelID == "" {
-				modelID, _ = m.ModelInfo["model_id"].(string)
-			}
-
-			// Derive the provider model id. With --prefix the LiteLLM name is
-			// <prefix>/<provider-model-id>, so strip the prefix.
-			providerModelID := providerModelIDFor(m, flagUpdatePrefix)
-			pm, found := provByID[providerModelID]
-
-			lpCopy := make(map[string]interface{})
-			for k, v := range m.LitellmParams {
-				lpCopy[k] = v
-			}
-			miCopy := make(map[string]interface{})
-			for k, v := range m.ModelInfo {
-				if k != "id" && k != "db_model" && k != "key" {
-					miCopy[k] = v
-				}
-			}
-
-			var changes []string
-			toPerToken := func(v float64) float64 {
-				if pricePer1M {
-					return v / 1_000_000
-				}
-				return v
-			}
-
-			if found {
-				if pm.InputCostPerToken != nil {
-					val := toPerToken(*pm.InputCostPerToken)
-					miCopy["input_cost_per_token"] = val
-					lpCopy["input_cost_per_token"] = val
-					changes = append(changes, "INPUT: "+formatCostPer1M(val))
-				}
-				if pm.OutputCostPerToken != nil {
-					val := toPerToken(*pm.OutputCostPerToken)
-					miCopy["output_cost_per_token"] = val
-					lpCopy["output_cost_per_token"] = val
-					changes = append(changes, "OUTPUT: "+formatCostPer1M(val))
-				}
-				if pm.CacheReadCostPerToken != nil {
-					val := toPerToken(*pm.CacheReadCostPerToken)
-					miCopy["cache_read_input_token_cost"] = val
-					lpCopy["cache_read_input_token_cost"] = val
-					changes = append(changes, "CACHE READ: "+formatCostPer1M(val))
-				}
-				if pm.CacheWriteCostPerToken != nil {
-					val := toPerToken(*pm.CacheWriteCostPerToken)
-					miCopy["cache_creation_input_token_cost"] = val
-					lpCopy["cache_creation_input_token_cost"] = val
-					changes = append(changes, "CACHE WRITE: "+formatCostPer1M(val))
-				}
-				if pm.ContextWindow != nil {
-					ctx := *pm.ContextWindow
-					miCopy["max_input_tokens"] = ctx
-					changes = append(changes, fmt.Sprintf("CONTEXT: %d tokens", ctx))
-				}
-				if pm.MaxOutputTokens != nil {
-					mo := *pm.MaxOutputTokens
-					miCopy["max_output_tokens"] = mo
-					miCopy["max_tokens"] = mo
-					lpCopy["max_tokens"] = mo
-					changes = append(changes, fmt.Sprintf("MAX OUTPUT: %d tokens", mo))
-				}
-			}
-
-			payload := map[string]interface{}{
-				"model_info":     miCopy,
-				"litellm_params": lpCopy,
-			}
-			if modelID != "" && modelID != "-" {
-				miCopy["id"] = modelID
-			}
-
-			plans = append(plans, plan{
-				ModelName: enableModelDisplayName(m),
-				ModelID:   modelID,
-				Payload:   payload,
-				Changes:   changes,
-				Matched:   found,
-				Provider:  pm,
-			})
-		}
-
-		fmt.Printf("Fetched %d provider model(s), %d LiteLLM model(s) selected for this provider.\n", len(provModels), len(selected))
-		fmt.Println("Planned updates:")
-		fmt.Println(strings.Repeat("-", 70))
-		for _, p := range plans {
-			status := "no match"
-			if p.Matched {
-				status = "update"
-			}
-			fmt.Printf("  %s (ID: %s) [%s]\n", p.ModelName, p.ModelID, status)
-			for _, ch := range p.Changes {
-				fmt.Printf("    - %s\n", ch)
-			}
-			if len(p.Changes) == 0 {
-				fmt.Printf("    - (no pricing/context info available from provider)\n")
-			}
-			fmt.Println("    ---")
-		}
-		fmt.Println(strings.Repeat("-", 70))
-
-		if flagUpdateDryRun {
-			fmt.Println("[Dry-Run] Nothing was changed.")
-			return
-		}
-
-		if !flagUpdateYes {
-			fmt.Printf("Do you want to apply these updates? [y/N]: ")
-			reader := bufio.NewReader(os.Stdin)
-			input, _ := reader.ReadString('\n')
-			input = strings.TrimSpace(strings.ToLower(input))
-			if input != "y" && input != "yes" {
-				fmt.Println("Aborted.")
-				return
-			}
-		}
-
-		applied := 0
-		for _, p := range plans {
-			if !p.Matched || len(p.Changes) == 0 {
-				continue
-			}
-			var result map[string]interface{}
-			err := apiClient.Request("POST", "/model/update", p.Payload, &result)
-			if err != nil {
-				fmt.Printf("Error updating %s: %v\n", p.ModelName, err)
-			} else {
-				applied++
-				fmt.Printf("Successfully updated: %s\n", p.ModelName)
-			}
-		}
-		fmt.Printf("Applied %d of %d update(s).\n", applied, len(plans))
 	},
 }
 
 func init() {
 	updateModelsCmd.Flags().StringVar(&flagUpdatePrefix, "prefix", "", "LiteLLM model name prefix, e.g. lyceum (models named lyceum/<provider-model-id>)")
 	updateModelsCmd.Flags().StringVar(&flagUpdateProvider, "provider", "", "Provider name (matches custom_llm_provider, e.g. openai)")
-	updateModelsCmd.Flags().StringVar(&flagUpdateAPIKey, "api-key", "", "Provider API key (required)")
-	updateModelsCmd.Flags().StringVar(&flagUpdateModelsURL, "models-url", "", "Provider models endpoint URL (required)")
+	updateModelsCmd.Flags().StringVar(&flagUpdateAPIKey, "api-key", "", "Provider API key (required for single-provider mode)")
+	updateModelsCmd.Flags().StringVar(&flagUpdateModelsURL, "models-url", "", "Provider models endpoint URL (required for single-provider mode)")
 	updateModelsCmd.Flags().StringVar(&flagUpdateAPIBase, "api-base", "", "LiteLLM api_base to match (derived from --models-url if omitted)")
 	updateModelsCmd.Flags().StringVar(&flagUpdatePriceUnit, "price-unit", "token", "Price unit from provider: token (default) or 1m")
 	updateModelsCmd.Flags().StringVar(&flagUpdateCurrency, "currency", "USD", "Currency to pick when provider lists multiple currencies (e.g. USD, EUR)")
@@ -282,10 +131,281 @@ func init() {
 	updateModelsCmd.Flags().StringVar(&flagUpdateCacheReadField, "cache-read-field", "", "Override JSON field for cache read price")
 	updateModelsCmd.Flags().StringVar(&flagUpdateCacheWriteField, "cache-write-field", "", "Override JSON field for cache write price")
 	updateModelsCmd.Flags().StringVar(&flagUpdateContextField, "context-field", "", "Override JSON field for context window")
+	updateModelsCmd.Flags().StringVar(&flagUpdateConfig, "config", "", "Path to YAML config with multiple providers (overrides single-provider flags)")
 	updateModelsCmd.Flags().BoolVarP(&flagUpdateDryRun, "dry-run", "n", false, "Show the plan without making changes")
 	updateModelsCmd.Flags().BoolVarP(&flagUpdateYes, "yes", "y", false, "Skip confirmation prompt")
 
 	modelsCmd.AddCommand(updateModelsCmd)
+}
+
+// updatePlan describes one planned /model/update call.
+type updatePlan struct {
+	ModelName string
+	ModelID   string
+	Payload   map[string]interface{}
+	Changes   []string
+	Matched   bool
+	Provider  provider.Model
+}
+
+// toPerToken converts a price to per-token, applying the 1M divisor if needed.
+func toPerToken(pricePer1M bool, v float64) float64 {
+	if pricePer1M {
+		return v / 1_000_000
+	}
+	return v
+}
+
+// runUpdateSingle handles the classic single-provider mode via CLI flags.
+func runUpdateSingle(apiClient *client.Client, pricePer1M bool, dryRun, yes bool, args []string) error {
+	if flagUpdateAPIKey == "" {
+		return fmt.Errorf("--api-key is required")
+	}
+	if flagUpdateModelsURL == "" {
+		return fmt.Errorf("--models-url is required")
+	}
+	if flagUpdatePrefix == "" && flagUpdateProvider == "" && len(flagModelsFilters) == 0 && len(args) == 0 {
+		return fmt.Errorf("provide at least one selector (--prefix, --provider, -f filter, or model names)")
+	}
+
+	pc := providerconfig.ProviderConfig{
+		APIKey:          flagUpdateAPIKey,
+		ModelsURL:       flagUpdateModelsURL,
+		Prefix:          flagUpdatePrefix,
+		Provider:        flagUpdateProvider,
+		APIBase:         flagUpdateAPIBase,
+		Currency:        flagUpdateCurrency,
+		PriceUnit:       flagUpdatePriceUnit,
+		InputField:      flagUpdateInputField,
+		OutputField:     flagUpdateOutputField,
+		CacheReadField:  flagUpdateCacheReadField,
+		CacheWriteField: flagUpdateCacheWriteField,
+		ContextField:    flagUpdateContextField,
+	}
+
+	_, _, err := processProvider(apiClient, pc, pricePer1M, dryRun, yes, args)
+	return err
+}
+
+// runUpdateMulti loads providers from a YAML config and processes each one.
+func runUpdateMulti(apiClient *client.Client, pricePer1M bool, dryRun, yes bool, args []string, configPath string) error {
+	providers, err := providerconfig.Load(configPath)
+	if err != nil {
+		return err
+	}
+	if len(providers) == 0 {
+		fmt.Println("No providers configured.")
+		return nil
+	}
+
+	totalApplied := 0
+	totalPlans := 0
+	for _, pc := range providers {
+		if pc.Name == "" {
+			pc.Name = pc.ModelsURL
+		}
+		fmt.Printf("\n=== Provider: %s ===\n", pc.Name)
+		applied, plans, err := processProvider(apiClient, pc, pricePer1M, dryRun, yes, args)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error processing provider %s: %v\n", pc.Name, err)
+			continue
+		}
+		totalApplied += applied
+		totalPlans += plans
+	}
+	fmt.Printf("\n=== Summary: %d of %d update(s) applied across all providers ===\n", totalApplied, totalPlans)
+	return nil
+}
+
+// processProvider executes the fetch / match / plan / apply flow for one
+// provider. It returns (applied, planned, error).
+func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig, pricePer1M bool, dryRun, yes bool, args []string) (int, int, error) {
+	if pc.APIKey == "" {
+		return 0, 0, fmt.Errorf("api_key is required for provider %s", pc.Name)
+	}
+	if pc.ModelsURL == "" {
+		return 0, 0, fmt.Errorf("models_url is required for provider %s", pc.Name)
+	}
+	if pc.Prefix == "" && pc.Provider == "" && len(flagModelsFilters) == 0 && len(args) == 0 {
+		return 0, 0, fmt.Errorf("provide at least one selector (--prefix, --provider, -f filter, or model names) for provider %s", pc.Name)
+	}
+
+	currency := pc.Currency
+	if currency == "" {
+		currency = "USD"
+	}
+
+	// 1. Fetch provider models
+	provModels, err := provider.List(pc.ModelsURL, pc.APIKey, provider.Options{
+		InputField:      pc.InputField,
+		OutputField:     pc.OutputField,
+		CacheReadField:  pc.CacheReadField,
+		CacheWriteField: pc.CacheWriteField,
+		ContextField:    pc.ContextField,
+		Currency:        currency,
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to fetch provider models: %w", err)
+	}
+	if len(provModels) == 0 {
+		fmt.Println("No models returned by provider.")
+		return 0, 0, nil
+	}
+
+	// Index provider models by id for lookup.
+	provByID := make(map[string]provider.Model, len(provModels))
+	for _, m := range provModels {
+		if m.ID != "" {
+			provByID[m.ID] = m
+		}
+	}
+
+	// 2. Fetch LiteLLM models
+	resp := fetchModels(apiClient)
+
+	// 3. Select the LiteLLM models belonging to this provider.
+	apiBase := pc.APIBase
+	if apiBase == "" {
+		apiBase = provider.APIBase(pc.ModelsURL)
+	}
+	selected := selectProviderModels(resp, pc.Prefix, pc.Provider, apiBase, args)
+	if len(selected) == 0 {
+		fmt.Println("No matching LiteLLM models found for this provider.")
+		return 0, 0, nil
+	}
+
+	// 4. Build update plans: match LiteLLM model to provider model by model id.
+	var plans []updatePlan
+	for _, m := range selected {
+		modelID, _ := m.ModelInfo["id"].(string)
+		if modelID == "" {
+			modelID, _ = m.ModelInfo["model_id"].(string)
+		}
+
+		providerModelID := providerModelIDFor(m, pc.Prefix)
+		pm, found := provByID[providerModelID]
+
+		lpCopy := make(map[string]interface{})
+		for k, v := range m.LitellmParams {
+			lpCopy[k] = v
+		}
+		miCopy := make(map[string]interface{})
+		for k, v := range m.ModelInfo {
+			if k != "id" && k != "db_model" && k != "key" {
+				miCopy[k] = v
+			}
+		}
+
+		var changes []string
+
+		if found {
+			if pm.InputCostPerToken != nil {
+				val := toPerToken(pricePer1M, *pm.InputCostPerToken)
+				miCopy["input_cost_per_token"] = val
+				lpCopy["input_cost_per_token"] = val
+				changes = append(changes, "INPUT: "+formatCostPer1M(val))
+			}
+			if pm.OutputCostPerToken != nil {
+				val := toPerToken(pricePer1M, *pm.OutputCostPerToken)
+				miCopy["output_cost_per_token"] = val
+				lpCopy["output_cost_per_token"] = val
+				changes = append(changes, "OUTPUT: "+formatCostPer1M(val))
+			}
+			if pm.CacheReadCostPerToken != nil {
+				val := toPerToken(pricePer1M, *pm.CacheReadCostPerToken)
+				miCopy["cache_read_input_token_cost"] = val
+				lpCopy["cache_read_input_token_cost"] = val
+				changes = append(changes, "CACHE READ: "+formatCostPer1M(val))
+			}
+			if pm.CacheWriteCostPerToken != nil {
+				val := toPerToken(pricePer1M, *pm.CacheWriteCostPerToken)
+				miCopy["cache_creation_input_token_cost"] = val
+				lpCopy["cache_creation_input_token_cost"] = val
+				changes = append(changes, "CACHE WRITE: "+formatCostPer1M(val))
+			}
+			if pm.ContextWindow != nil {
+				ctx := *pm.ContextWindow
+				miCopy["max_input_tokens"] = ctx
+				changes = append(changes, fmt.Sprintf("CONTEXT: %d tokens", ctx))
+			}
+			if pm.MaxOutputTokens != nil {
+				mo := *pm.MaxOutputTokens
+				miCopy["max_output_tokens"] = mo
+				miCopy["max_tokens"] = mo
+				lpCopy["max_tokens"] = mo
+				changes = append(changes, fmt.Sprintf("MAX OUTPUT: %d tokens", mo))
+			}
+		}
+
+		payload := map[string]interface{}{
+			"model_info":     miCopy,
+			"litellm_params": lpCopy,
+		}
+		if modelID != "" && modelID != "-" {
+			miCopy["id"] = modelID
+		}
+
+		plans = append(plans, updatePlan{
+			ModelName: enableModelDisplayName(m),
+			ModelID:   modelID,
+			Payload:   payload,
+			Changes:   changes,
+			Matched:   found,
+			Provider:  pm,
+		})
+	}
+
+	fmt.Printf("Fetched %d provider model(s), %d LiteLLM model(s) selected for this provider.\n", len(provModels), len(selected))
+	fmt.Println("Planned updates:")
+	fmt.Println(strings.Repeat("-", 70))
+	for _, p := range plans {
+		status := "no match"
+		if p.Matched {
+			status = "update"
+		}
+		fmt.Printf("  %s (ID: %s) [%s]\n", p.ModelName, p.ModelID, status)
+		for _, ch := range p.Changes {
+			fmt.Printf("    - %s\n", ch)
+		}
+		if len(p.Changes) == 0 {
+			fmt.Printf("    - (no pricing/context info available from provider)\n")
+		}
+		fmt.Println("    ---")
+	}
+	fmt.Println(strings.Repeat("-", 70))
+
+	if dryRun {
+		fmt.Println("[Dry-Run] Nothing was changed.")
+		return 0, len(plans), nil
+	}
+
+	if !yes {
+		fmt.Printf("Do you want to apply these updates? [y/N]: ")
+		reader := bufio.NewReader(os.Stdin)
+		input, _ := reader.ReadString('\n')
+		input = strings.TrimSpace(strings.ToLower(input))
+		if input != "y" && input != "yes" {
+			fmt.Println("Aborted.")
+			return 0, len(plans), nil
+		}
+	}
+
+	applied := 0
+	for _, p := range plans {
+		if !p.Matched || len(p.Changes) == 0 {
+			continue
+		}
+		var result map[string]interface{}
+		err := apiClient.Request("POST", "/model/update", p.Payload, &result)
+		if err != nil {
+			fmt.Printf("Error updating %s: %v\n", p.ModelName, err)
+		} else {
+			applied++
+			fmt.Printf("Successfully updated: %s\n", p.ModelName)
+		}
+	}
+	fmt.Printf("Applied %d of %d update(s).\n", applied, len(plans))
+	return applied, len(plans), nil
 }
 
 // formatCostPer1M renders a per-token cost as a dollar amount per 1M tokens.
