@@ -235,17 +235,17 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 	// Flat-field fallbacks / explicit overrides.
 	if m.InputCostPerToken == nil {
 		m.InputCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.InputField, [][]string{
-			{"pricing", "prompt"}, {"pricing", "input"}, {"input_cost_per_token"}, {"input_cost"},
+			{"pricing", "prompt"}, {"pricing", "input"}, {"metadata", "pricing", "input_tokens"}, {"input_cost_per_token"}, {"input_cost"},
 		}))
 	}
 	if m.OutputCostPerToken == nil {
 		m.OutputCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.OutputField, [][]string{
-			{"pricing", "completion"}, {"pricing", "output"}, {"output_cost_per_token"}, {"output_cost"},
+			{"pricing", "completion"}, {"pricing", "output"}, {"metadata", "pricing", "output_tokens"}, {"output_cost_per_token"}, {"output_cost"},
 		}))
 	}
 	if m.CacheReadCostPerToken == nil {
 		m.CacheReadCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.CacheReadField, [][]string{
-			{"cache_read_input_token_cost"}, {"cache_read_input_cost_per_token"}, {"pricing", "cache_read"}, {"pricing", "input_cache_read"},
+			{"metadata", "pricing", "cache_read_tokens"}, {"cache_read_input_token_cost"}, {"cache_read_input_cost_per_token"}, {"pricing", "cache_read"}, {"pricing", "input_cache_read"},
 		}))
 	}
 	if m.CacheWriteCostPerToken == nil {
