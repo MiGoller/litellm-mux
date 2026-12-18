@@ -39,6 +39,11 @@ type Options struct {
 	// Currency selects the price currency when a provider publishes prices
 	// in multiple currencies. Defaults to "USD".
 	Currency string
+
+	// PriceUnit specifies the unit of prices returned by the provider API.
+	// "token" = per token (default), "1m" = per 1M tokens.
+	// This affects how Novita-style price_per_m_decimal fields are interpreted.
+	PriceUnit string
 }
 
 // List fetches the model list from an OpenAI-compatible provider and
@@ -187,6 +192,18 @@ func pickFloatPtr(raw map[string]interface{}, candidates [][]string) *float64 {
 	return nil
 }
 
+// pickFloatPerMillionPtr tries candidate paths that represent prices per
+// million tokens and converts to per-token prices (divides by 1_000_000).
+// pickFloatRawPtr tries candidate paths and returns the raw float value
+// without any unit conversion.
+func pickFloatRawPtr(raw map[string]interface{}, candidates [][]string) *float64 {
+	if f, ok := pickFloat(raw, candidates); ok {
+		v := f
+		return &v
+	}
+	return nil
+}
+
 // pickInt tries several candidate key paths and returns the first value that
 // parses as an integer.
 func pickInt(raw map[string]interface{}, candidates [][]string) (int, bool) {
@@ -222,6 +239,10 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 	if currency == "" {
 		currency = "USD"
 	}
+	priceUnit := strings.ToLower(strings.TrimSpace(opts.PriceUnit))
+	if priceUnit == "" {
+		priceUnit = "token"
+	}
 
 	// Structured modalities pricing (e.g. Lyceum):
 	//   input_modalities[].pricing[] / output_modalities[].pricing[]
@@ -232,26 +253,65 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 	m.CacheReadCostPerToken = cr
 	m.CacheWriteCostPerToken = cw
 
+	// Helper to convert per-million to per-token if needed.
+	convertIfPerMillion := func(v *float64, isPerMillion bool) *float64 {
+		if v == nil {
+			return nil
+		}
+		if isPerMillion && priceUnit == "token" {
+			val := *v / 1_000_000.0
+			return &val
+		}
+		return v
+	}
+
 	// Flat-field fallbacks / explicit overrides.
+	// Standard fields (provider-native unit, controlled by PriceUnit).
 	if m.InputCostPerToken == nil {
 		m.InputCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.InputField, [][]string{
 			{"pricing", "prompt"}, {"pricing", "input"}, {"metadata", "pricing", "input_tokens"}, {"input_cost_per_token"}, {"input_cost"},
 		}))
 	}
+	// Novita-style per-million fields (always per-million dollars).
+	if m.InputCostPerToken == nil {
+		m.InputCostPerToken = convertIfPerMillion(pickFloatRawPtr(raw, [][]string{
+			{"pricing", "prompt", "price_per_m_decimal"}, {"pricing", "prompt", "price_per_m"},
+			{"input_token_price_per_m"},
+		}), true)
+	}
+
 	if m.OutputCostPerToken == nil {
 		m.OutputCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.OutputField, [][]string{
 			{"pricing", "completion"}, {"pricing", "output"}, {"metadata", "pricing", "output_tokens"}, {"output_cost_per_token"}, {"output_cost"},
 		}))
 	}
+	if m.OutputCostPerToken == nil {
+		m.OutputCostPerToken = convertIfPerMillion(pickFloatRawPtr(raw, [][]string{
+			{"pricing", "completion", "price_per_m_decimal"}, {"pricing", "completion", "price_per_m"},
+			{"output_token_price_per_m"},
+		}), true)
+	}
+
 	if m.CacheReadCostPerToken == nil {
 		m.CacheReadCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.CacheReadField, [][]string{
 			{"metadata", "pricing", "cache_read_tokens"}, {"cache_read_input_token_cost"}, {"cache_read_input_cost_per_token"}, {"pricing", "cache_read"}, {"pricing", "input_cache_read"},
 		}))
 	}
+	if m.CacheReadCostPerToken == nil {
+		m.CacheReadCostPerToken = convertIfPerMillion(pickFloatRawPtr(raw, [][]string{
+			{"pricing", "input_cache_read", "price_per_m_decimal"}, {"pricing", "input_cache_read", "price_per_m"},
+		}), true)
+	}
+
 	if m.CacheWriteCostPerToken == nil {
 		m.CacheWriteCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.CacheWriteField, [][]string{
 			{"cache_creation_input_token_cost"}, {"cache_creation_input_cost_per_token"}, {"cache_write_input_token_cost"}, {"pricing", "cache_write"},
 		}))
+	}
+	if m.CacheWriteCostPerToken == nil {
+		m.CacheWriteCostPerToken = convertIfPerMillion(pickFloatRawPtr(raw, [][]string{
+			{"pricing", "cache_write", "price_per_m_decimal"}, {"pricing", "cache_write", "price_per_m"},
+		}), true)
 	}
 }
 
@@ -343,6 +403,7 @@ func (m *Model) extractContext(raw map[string]interface{}, opts Options) {
 	m.ContextWindow = pickIntPtr(raw, fieldCandidates(opts.ContextField, [][]string{
 		{"context_window"}, {"context_length"}, {"max_input_tokens"}, {"max_tokens"},
 		{"metadata", "context_length"}, {"metadata", "context_window"}, {"metadata", "max_input_tokens"},
+		{"context_size"},
 	}))
 	m.MaxOutputTokens = pickIntPtr(raw, fieldCandidates(opts.MaxOutputField, [][]string{
 		{"max_output_tokens"}, {"max_output_length"},

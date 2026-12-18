@@ -319,6 +319,10 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 	}
 
 	// 1. Fetch provider models
+	priceUnit := pc.PriceUnit
+	if priceUnit == "" {
+		priceUnit = "token"
+	}
 	provModels, err := provider.List(pc.ModelsURL, pc.APIKey, provider.Options{
 		InputField:      pc.InputField,
 		OutputField:     pc.OutputField,
@@ -326,6 +330,7 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 		CacheWriteField: pc.CacheWriteField,
 		ContextField:    pc.ContextField,
 		Currency:        currency,
+		PriceUnit:       priceUnit,
 	})
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to fetch provider models: %w", err)
