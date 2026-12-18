@@ -85,9 +85,12 @@ func List(modelsURL, apiKey string, opts Options) ([]Model, error) {
 			if id, ok := raw["id"].(string); ok {
 				m.ID = id
 			}
-			if cn, ok := raw["model_canonical_name"].(string); ok {
-				m.CanonicalName = cn
-			}
+		if cn, ok := raw["model_canonical_name"].(string); ok {
+			m.CanonicalName = cn
+		}
+		if cs, ok := raw["canonical_slug"].(string); ok {
+			m.CanonicalName = cs
+		}
 			m.extractPricing(raw, opts)
 			m.extractContext(raw, opts)
 			models = append(models, m)
@@ -415,6 +418,7 @@ func (m *Model) extractContext(raw map[string]interface{}, opts Options) {
 	m.MaxOutputTokens = pickIntPtr(raw, fieldCandidates(opts.MaxOutputField, [][]string{
 		{"max_output_tokens"}, {"max_output_length"},
 		{"metadata", "max_output_tokens"}, {"metadata", "max_output_length"},
+		{"top_provider", "max_completion_tokens"},
 	}))
 }
 
