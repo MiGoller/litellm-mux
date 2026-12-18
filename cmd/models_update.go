@@ -31,6 +31,7 @@ var (
 	flagUpdateDryRun          bool
 	flagUpdateYes             bool
 	flagUpdateConfig          string
+	flagUpdateForce           bool
 )
 
 var updateModelsCmd = &cobra.Command{
@@ -140,6 +141,7 @@ func init() {
 	updateModelsCmd.Flags().StringVar(&flagUpdateConfig, "config", "", "Path to YAML config with multiple providers (overrides single-provider flags)")
 	updateModelsCmd.Flags().BoolVarP(&flagUpdateDryRun, "dry-run", "n", false, "Show the plan without making changes")
 	updateModelsCmd.Flags().BoolVarP(&flagUpdateYes, "yes", "y", false, "Skip confirmation prompt")
+	updateModelsCmd.Flags().BoolVar(&flagUpdateForce, "force", false, "Apply updates even if values are already identical (skip change detection)")
 
 	modelsCmd.AddCommand(updateModelsCmd)
 }
@@ -155,12 +157,56 @@ type updatePlan struct {
 	Provider  provider.Model
 }
 
-// toPerToken converts a price to per-token, applying the 1M divisor if needed.
+	// toPerToken converts a price to per-token, applying the 1M divisor if needed.
 func toPerToken(pricePer1M bool, v float64) float64 {
 	if pricePer1M {
 		return v / 1_000_000
 	}
 	return v
+}
+
+// getCurrentValue retrieves the current value of a field from the model,
+// checking both model_info and litellm_params.
+func getCurrentValue(m models.ModelData, field string) interface{} {
+	if v, ok := m.ModelInfo[field]; ok {
+		return v
+	}
+	if v, ok := m.LitellmParams[field]; ok {
+		return v
+	}
+	return nil
+}
+
+// valuesEqual compares two values for equality, handling float64 precision
+// by rounding to 1e-12 (beyond per-token precision).
+func valuesEqual(a, b interface{}) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	switch av := a.(type) {
+	case float64:
+		bv, ok := b.(float64)
+		if !ok {
+			return false
+		}
+		// Compare with tolerance for floating point
+		diff := av - bv
+		if diff < 0 {
+			diff = -diff
+		}
+		return diff < 1e-12
+	case int:
+		bv, ok := b.(int)
+		return ok && av == bv
+	case int64:
+		bv, ok := b.(int64)
+		return ok && av == bv
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	default:
+		return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
+	}
 }
 
 // runUpdateSingle handles the classic single-provider mode via CLI flags.
@@ -190,7 +236,7 @@ func runUpdateSingle(apiClient *client.Client, pricePer1M bool, dryRun, yes bool
 		ContextField:    flagUpdateContextField,
 	}
 
-	_, _, err := processProvider(apiClient, pc, pricePer1M, dryRun, yes, args)
+	_, _, err := processProvider(apiClient, pc, pricePer1M, dryRun, yes, flagUpdateForce, args)
 	return err
 }
 
@@ -217,7 +263,7 @@ func runUpdateMulti(apiClient *client.Client, priceUnitOverride string, dryRun, 
 		if priceUnitOverride != "" {
 			priceUnit = priceUnitOverride
 		}
-		applied, plans, err := processProvider(apiClient, pc, priceUnit == "1m", dryRun, yes, args)
+		applied, plans, err := processProvider(apiClient, pc, priceUnit == "1m", dryRun, yes, flagUpdateForce, args)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error processing provider %s: %v\n", pc.Name, err)
 			continue
@@ -231,7 +277,7 @@ func runUpdateMulti(apiClient *client.Client, priceUnitOverride string, dryRun, 
 
 // processProvider executes the fetch / match / plan / apply flow for one
 // provider. It returns (applied, planned, error).
-func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig, pricePer1M bool, dryRun, yes bool, args []string) (int, int, error) {
+func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig, pricePer1M bool, dryRun, yes, force bool, args []string) (int, int, error) {
 	if pc.APIKey == "" {
 		return 0, 0, fmt.Errorf("api_key is required for provider %s", pc.Name)
 	}
@@ -319,39 +365,51 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 		if found {
 			if pm.InputCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.InputCostPerToken)
-				miCopy["input_cost_per_token"] = val
-				lpCopy["input_cost_per_token"] = val
-				changes = append(changes, "INPUT: "+formatCostPer1M(val))
+				if force || !valuesEqual(getCurrentValue(m, "input_cost_per_token"), val) {
+					miCopy["input_cost_per_token"] = val
+					lpCopy["input_cost_per_token"] = val
+					changes = append(changes, "INPUT: "+formatCostPer1M(val))
+				}
 			}
 			if pm.OutputCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.OutputCostPerToken)
-				miCopy["output_cost_per_token"] = val
-				lpCopy["output_cost_per_token"] = val
-				changes = append(changes, "OUTPUT: "+formatCostPer1M(val))
+				if force || !valuesEqual(getCurrentValue(m, "output_cost_per_token"), val) {
+					miCopy["output_cost_per_token"] = val
+					lpCopy["output_cost_per_token"] = val
+					changes = append(changes, "OUTPUT: "+formatCostPer1M(val))
+				}
 			}
 			if pm.CacheReadCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.CacheReadCostPerToken)
-				miCopy["cache_read_input_token_cost"] = val
-				lpCopy["cache_read_input_token_cost"] = val
-				changes = append(changes, "CACHE READ: "+formatCostPer1M(val))
+				if force || !valuesEqual(getCurrentValue(m, "cache_read_input_token_cost"), val) {
+					miCopy["cache_read_input_token_cost"] = val
+					lpCopy["cache_read_input_token_cost"] = val
+					changes = append(changes, "CACHE READ: "+formatCostPer1M(val))
+				}
 			}
 			if pm.CacheWriteCostPerToken != nil {
 				val := toPerToken(pricePer1M, *pm.CacheWriteCostPerToken)
-				miCopy["cache_creation_input_token_cost"] = val
-				lpCopy["cache_creation_input_token_cost"] = val
-				changes = append(changes, "CACHE WRITE: "+formatCostPer1M(val))
+				if force || !valuesEqual(getCurrentValue(m, "cache_creation_input_token_cost"), val) {
+					miCopy["cache_creation_input_token_cost"] = val
+					lpCopy["cache_creation_input_token_cost"] = val
+					changes = append(changes, "CACHE WRITE: "+formatCostPer1M(val))
+				}
 			}
 			if pm.ContextWindow != nil {
 				ctx := *pm.ContextWindow
-				miCopy["max_input_tokens"] = ctx
-				changes = append(changes, fmt.Sprintf("CONTEXT: %d tokens", ctx))
+				if force || !valuesEqual(getCurrentValue(m, "max_input_tokens"), ctx) {
+					miCopy["max_input_tokens"] = ctx
+					changes = append(changes, fmt.Sprintf("CONTEXT: %d tokens", ctx))
+				}
 			}
 			if pm.MaxOutputTokens != nil {
 				mo := *pm.MaxOutputTokens
-				miCopy["max_output_tokens"] = mo
-				miCopy["max_tokens"] = mo
-				lpCopy["max_tokens"] = mo
-				changes = append(changes, fmt.Sprintf("MAX OUTPUT: %d tokens", mo))
+				if force || !valuesEqual(getCurrentValue(m, "max_output_tokens"), mo) || !valuesEqual(getCurrentValue(m, "max_tokens"), mo) {
+					miCopy["max_output_tokens"] = mo
+					miCopy["max_tokens"] = mo
+					lpCopy["max_tokens"] = mo
+					changes = append(changes, fmt.Sprintf("MAX OUTPUT: %d tokens", mo))
+				}
 			}
 		}
 
