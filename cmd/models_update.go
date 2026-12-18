@@ -453,15 +453,19 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 			miCopy["id"] = modelID
 		}
 
-		plans = append(plans, updatePlan{
-			ModelName: enableModelDisplayName(m),
-			ModelID:   modelID,
-			Payload:   payload,
-			Changes:   changes,
-			Matched:   found,
-			Tried:     triedIDs,
-			Provider:  pm,
-		})
+		// Only include in plan if: not matched (info), or matched with actual changes (or --force).
+		includeInPlan := !found || force || len(changes) > 0
+		if includeInPlan {
+			plans = append(plans, updatePlan{
+				ModelName: enableModelDisplayName(m),
+				ModelID:   modelID,
+				Payload:   payload,
+				Changes:   changes,
+				Matched:   found,
+				Tried:     triedIDs,
+				Provider:  pm,
+			})
+		}
 	}
 
 	fmt.Printf("Fetched %d provider model(s), %d LiteLLM model(s) selected for this provider.\n", len(provModels), len(selected))
