@@ -177,6 +177,49 @@ func TestExtractPricingAndContextDeepInfra(t *testing.T) {
 	}
 }
 
+func TestExtractPricingOVHcloudStyle(t *testing.T) {
+	m := Model{}
+	m.extractPricing(map[string]interface{}{
+		"id": "DeepSeek-V4.1-Flash-1017",
+		"pricing": map[string]interface{}{
+			"currency_unit":        "USD",
+			"completion":           "0.00000125",
+			"image":                "0",
+			"prompt":               "0.00000031",
+			"request":              "0",
+			"input_cache_reads":    "0.0000001",
+			"input_cache_writes":   "0.0000002",
+		},
+	}, Options{Currency: "USD", PriceUnit: "token"})
+	if m.InputCostPerToken == nil || *m.InputCostPerToken != 0.00000031 {
+		t.Fatalf("unexpected input cost: %v", m.InputCostPerToken)
+	}
+	if m.OutputCostPerToken == nil || *m.OutputCostPerToken != 0.00000125 {
+		t.Fatalf("unexpected output cost: %v", m.OutputCostPerToken)
+	}
+	if m.CacheReadCostPerToken == nil || *m.CacheReadCostPerToken != 0.0000001 {
+		t.Fatalf("unexpected cache read cost: %v", m.CacheReadCostPerToken)
+	}
+	if m.CacheWriteCostPerToken == nil || *m.CacheWriteCostPerToken != 0.0000002 {
+		t.Fatalf("unexpected cache write cost: %v", m.CacheWriteCostPerToken)
+	}
+}
+
+func TestExtractContextOVHcloudStyle(t *testing.T) {
+	m := Model{}
+	m.extractContext(map[string]interface{}{
+		"id":               "DeepSeek-V4.1-Flash-1017",
+		"context_length":   1048576,
+		"max_completion_tokens": 262144,
+	}, Options{})
+	if m.ContextWindow == nil || *m.ContextWindow != 1048576 {
+		t.Fatalf("unexpected context: %v", m.ContextWindow)
+	}
+	if m.MaxOutputTokens == nil || *m.MaxOutputTokens != 262144 {
+		t.Fatalf("unexpected max output: %v", m.MaxOutputTokens)
+	}
+}
+
 func TestClassifyMeter(t *testing.T) {
 	cases := map[string]string{
 		"serverless_inference_prompt_tokens":        "input",

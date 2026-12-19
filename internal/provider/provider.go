@@ -303,7 +303,7 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 
 	if m.CacheReadCostPerToken == nil {
 		m.CacheReadCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.CacheReadField, [][]string{
-			{"metadata", "pricing", "cache_read_tokens"}, {"cache_read_input_token_cost"}, {"cache_read_input_cost_per_token"}, {"pricing", "cache_read"}, {"pricing", "input_cache_read"},
+			{"metadata", "pricing", "cache_read_tokens"}, {"cache_read_input_token_cost"}, {"cache_read_input_cost_per_token"}, {"pricing", "cache_read"}, {"pricing", "input_cache_read"}, {"pricing", "input_cache_reads"},
 			{"cached_price"},
 		}))
 	}
@@ -315,7 +315,7 @@ func (m *Model) extractPricing(raw map[string]interface{}, opts Options) {
 
 	if m.CacheWriteCostPerToken == nil {
 		m.CacheWriteCostPerToken = pickFloatPtr(raw, fieldCandidates(opts.CacheWriteField, [][]string{
-			{"cache_creation_input_token_cost"}, {"cache_creation_input_cost_per_token"}, {"cache_write_input_token_cost"}, {"pricing", "cache_write"},
+			{"cache_creation_input_token_cost"}, {"cache_creation_input_cost_per_token"}, {"cache_write_input_token_cost"}, {"pricing", "cache_write"}, {"pricing", "input_cache_writes"},
 		}))
 	}
 	if m.CacheWriteCostPerToken == nil {
@@ -416,7 +416,7 @@ func (m *Model) extractContext(raw map[string]interface{}, opts Options) {
 		{"context_size"},
 	}))
 	m.MaxOutputTokens = pickIntPtr(raw, fieldCandidates(opts.MaxOutputField, [][]string{
-		{"max_output_tokens"}, {"max_output_length"},
+		{"max_output_tokens"}, {"max_output_length"}, {"max_completion_tokens"},
 		{"metadata", "max_output_tokens"}, {"metadata", "max_output_length"},
 		{"top_provider", "max_completion_tokens"},
 	}))
