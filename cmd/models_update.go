@@ -502,11 +502,6 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 			lpCopy[k] = v
 		}
 		miCopy := make(map[string]interface{})
-		for k, v := range m.ModelInfo {
-			if k != "id" && k != "db_model" && k != "key" {
-				miCopy[k] = v
-			}
-		}
 
 		var changes []string
 
@@ -515,7 +510,6 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 				val := toPerToken(pricePer1M, *pm.InputCostPerToken)
 				cur := getCurrentValue(m, "input_cost_per_token")
 				if force || !valuesEqual(cur, val) {
-					miCopy["input_cost_per_token"] = val
 					lpCopy["input_cost_per_token"] = val
 					changes = append(changes, "INPUT: "+formatChangePer1M(cur, val))
 				}
@@ -524,7 +518,6 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 				val := toPerToken(pricePer1M, *pm.OutputCostPerToken)
 				cur := getCurrentValue(m, "output_cost_per_token")
 				if force || !valuesEqual(cur, val) {
-					miCopy["output_cost_per_token"] = val
 					lpCopy["output_cost_per_token"] = val
 					changes = append(changes, "OUTPUT: "+formatChangePer1M(cur, val))
 				}
@@ -533,7 +526,6 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 				val := toPerToken(pricePer1M, *pm.CacheReadCostPerToken)
 				cur := getCurrentValue(m, "cache_read_input_token_cost")
 				if force || !valuesEqual(cur, val) {
-					miCopy["cache_read_input_token_cost"] = val
 					lpCopy["cache_read_input_token_cost"] = val
 					changes = append(changes, "CACHE READ: "+formatChangePer1M(cur, val))
 				}
@@ -542,7 +534,6 @@ func processProvider(apiClient *client.Client, pc providerconfig.ProviderConfig,
 				val := toPerToken(pricePer1M, *pm.CacheWriteCostPerToken)
 				cur := getCurrentValue(m, "cache_creation_input_token_cost")
 				if force || !valuesEqual(cur, val) {
-					miCopy["cache_creation_input_token_cost"] = val
 					lpCopy["cache_creation_input_token_cost"] = val
 					changes = append(changes, "CACHE WRITE: "+formatChangePer1M(cur, val))
 				}
